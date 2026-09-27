@@ -248,6 +248,10 @@ class WebReleaseBuilderTests(unittest.TestCase):
 
 
 class WebReadinessContractTests(unittest.TestCase):
+    def test_generated_runtime_bytes_survive_windows_checkout(self) -> None:
+        attributes = (PROJECT_ROOT / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("/web/game/*.js -text", attributes.splitlines())
+
     def test_export_preset_excludes_every_local_only_tree(self) -> None:
         preset = (PROJECT_ROOT / "export_presets.cfg").read_text(encoding="utf-8")
         match = re.search(r'^exclude_filter="([^"]*)"$', preset, re.MULTILINE)

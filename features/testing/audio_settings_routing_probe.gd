@@ -14,6 +14,17 @@ func _ready() -> void:
 func _run() -> void:
 	_cleanup()
 	var topology := GameplayAudio.ensure_audio_buses()
+	var music_index := int(topology.get(&"music", -1))
+	var effect_count := AudioServer.get_bus_effect_count(music_index)
+	GameplayAudio.ensure_audio_buses()
+	_expect(AudioServer.get_bus_effect_count(music_index) == effect_count, "Reload duplicated music ducking effects")
+	var clarity_count := 0
+	for index: int in effect_count:
+		var effect := AudioServer.get_bus_effect(music_index, index)
+		if effect.resource_name == "CommentaryClarity":
+			clarity_count += 1
+			_expect(effect is AudioEffectCompressor and effect.sidechain == &"Commentary" and is_zero_approx(effect.gain), "Commentary ducking changes overall loudness or has the wrong trigger")
+	_expect(clarity_count == 1, "Missing or duplicated commentary clarity processor")
 	_expect(int(topology.get(&"music", -1)) >= 0, "Music bus is missing")
 	_expect(int(topology.get(&"feedback", -1)) >= 0, "SFX bus is missing")
 	_expect(int(topology.get(&"engine", -1)) >= 0, "Engine bus is missing")

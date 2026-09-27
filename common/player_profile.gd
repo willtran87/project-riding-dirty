@@ -9,7 +9,7 @@ signal achievement_unlocked(achievement_id: StringName)
 
 const SAVE_PATH: String = "user://rider_profile.cfg"
 const WEB_SAVE_KEY: String = "rider_profile_v1"
-const ATOMIC_CONFIG_STORE := preload("res://common/atomic_config_store.gd")
+const PROFILE_STORE := preload("res://common/career_profile_store.gd")
 const PROFILE_SCHEMA_VERSION: int = 12
 const COURSE_LAYOUT_VERSION: int = 4
 const MAX_CASH: int = 999_999
@@ -2138,48 +2138,13 @@ func _emit_meta_and_save() -> bool:
 
 
 func _save_profile() -> bool:
-	if not persistence_enabled:
-		return true
-	var save_token := SaveLifecycle.begin_save(&"CAREER", "CAREER PROGRESS", true)
-	var profile_data := _profile_to_dictionary()
-	if OS.has_feature("web"):
-		if not WebPlatform.save_json(WEB_SAVE_KEY, profile_data):
-			SaveLifecycle.finish_save(save_token, false, "browser_write_failed")
-			push_warning("Unable to save rider profile to browser storage.")
-			return false
-		SaveLifecycle.finish_save(save_token, true)
-		return true
-	var save_result := ATOMIC_CONFIG_STORE.save_section(SAVE_PATH, &"profile", profile_data)
-	if not bool(save_result.get("ok", false)):
-		var save_error := str(save_result.get("error", "unknown_error"))
-		SaveLifecycle.finish_save(save_token, false, save_error)
-		push_warning("Unable to save rider profile: %s" % save_error)
-		return false
-	SaveLifecycle.finish_save(save_token, true)
-	return true
+	return PROFILE_STORE.save_profile(SAVE_PATH, WEB_SAVE_KEY, _profile_to_dictionary(), persistence_enabled)
 
 
 func _load_profile() -> void:
-	if OS.has_feature("web"):
-		var web_result := WebPlatform.load_json_result(WEB_SAVE_KEY)
-		var web_data: Variant = web_result.get(&"value", null)
-		if web_data is Dictionary:
-			_apply_profile_dictionary(web_data as Dictionary)
-			if str(web_result.get(&"source", "")) == "backup":
-				SaveLifecycle.report_recovered(
-					&"CAREER", "CAREER PROGRESS", bool(web_result.get(&"repaired", false))
-				)
-		return
-	var load_result := ATOMIC_CONFIG_STORE.load_section(SAVE_PATH, &"profile", persistence_enabled)
-	if not bool(load_result.get("ok", false)):
-		return
-	var profile_data := load_result.get("data", {}) as Dictionary
-	if str(load_result.get("source", "")) == "backup":
-		push_warning("Recovered rider profile from backup after the primary save became unreadable.")
-		SaveLifecycle.report_recovered(
-			&"CAREER", "CAREER PROGRESS", bool(load_result.get("repaired", false))
-		)
-	_apply_profile_dictionary(profile_data)
+	var data := PROFILE_STORE.load_profile(SAVE_PATH, WEB_SAVE_KEY, persistence_enabled)
+	if not data.is_empty():
+		_apply_profile_dictionary(data)
 
 
 func _profile_to_dictionary() -> Dictionary:

@@ -192,6 +192,7 @@ func _build_environment() -> void:
 	fill.light_energy = 0.1
 	fill.shadow_enabled = false
 	add_child(fill)
+	preload("res://features/environment/district_lighting.gd").apply(environment, sun, fill, &"MESA_MX")
 
 
 func _build_ground() -> void:

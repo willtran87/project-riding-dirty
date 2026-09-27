@@ -62,6 +62,12 @@ func _run() -> void:
 		_check_landmark_geometry(presenter, activity_id)
 		_check_route_clearance(snapshot, activity_id, 10.0)
 
+	var rising_route := PackedVector3Array([Vector3.ZERO, Vector3(0, 20, -40), Vector3(20, 30, -60)])
+	presenter.configure(&"CIRCUIT", rising_route, 10.0)
+	var arch := presenter.get_child(0) as Node3D
+	_check(is_equal_approx(arch.position.y, 23.55), "Uphill arch ignored route elevation and could intersect the camera")
+	for label: Label3D in arch.find_children("*", "Label3D", true, false):
+		_check(label.billboard == BaseMaterial3D.BILLBOARD_DISABLED, "Physical sign lettering rotated into the ride corridor")
 	presenter.configure(&"FREESTYLE", route, 12.0)
 	var freestyle := presenter.get_presentation_snapshot()
 	var freestyle_positions := freestyle.get(&"landmark_positions", []) as Array

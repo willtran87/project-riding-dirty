@@ -259,7 +259,7 @@ func _run() -> void:
 		bool(denial_feedback.get(&"active", false))
 		and bool(denial_feedback.get(&"warning_polarity", false))
 		and bool(denial_feedback.get(&"flow_meter_warning", false))
-		and str(denial_feedback.get(&"racecraft_text", "")).contains("NEED 35 FLOW"),
+		and not str(denial_feedback.get(&"racecraft_text", "")).contains("NEED 35 FLOW"),
 		"Flow denial lacks warning polarity or meter emphasis"
 	)
 	var camera_before_denial := float(camera.get_motion_accessibility_snapshot().get(&"racecraft_kick", -1.0))

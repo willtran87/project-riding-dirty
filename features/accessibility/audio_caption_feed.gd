@@ -22,6 +22,9 @@ var _style: StringName = &"STANDARD"
 var _global_high_contrast: bool = false
 var _reduced_motion: bool = false
 var _safe_area: float = 0.0
+var _hud_text_scale: float = 1.0
+var _hud_scale: float = 1.0
+var _viewport_pixels := Vector2i.ZERO
 var _panel: PanelContainer
 var _label: Label
 var _current: Dictionary = {}
@@ -30,11 +33,16 @@ var _remaining: float = 0.0
 var _repeat_count: int = 1
 var _accepted_count: int = 0
 var _suppressed_count: int = 0
+var _caption_pages: Array[String] = []
+var _page_index: int = 0
+var _page_remaining: float = 0.0
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build_overlay()
+	get_viewport().size_changed.connect(_on_viewport_changed)
+	_on_viewport_changed()
 	if not EventBus.audio_caption_requested.is_connected(_on_audio_caption_requested):
 		EventBus.audio_caption_requested.connect(_on_audio_caption_requested)
 
@@ -48,6 +56,8 @@ func configure(interface: Dictionary) -> void:
 	_global_high_contrast = bool(interface.get("high_contrast", false))
 	_reduced_motion = bool(interface.get("reduced_motion", false))
 	_safe_area = clampf(float(interface.get("hud_safe_area", 0.0)), 0.0, 0.10)
+	_hud_text_scale = clampf(float(interface.get("text_scale", 1.0)), 0.8, 1.75)
+	_hud_scale = clampf(float(interface.get("hud_scale", 1.0)), 0.75, 1.0)
 	_apply_presentation()
 	if _detail == &"OFF":
 		clear()
@@ -56,6 +66,9 @@ func configure(interface: Dictionary) -> void:
 func clear() -> void:
 	_current.clear()
 	_queue.clear()
+	_caption_pages.clear()
+	_page_index = 0
+	_page_remaining = 0.0
 	_remaining = 0.0
 	_repeat_count = 1
 	if is_instance_valid(_panel):
@@ -110,6 +123,11 @@ func _process(delta: float) -> void:
 	if _current.is_empty() or not is_instance_valid(_panel) or not _panel.visible:
 		return
 	_remaining -= maxf(delta, 0.0)
+	_page_remaining -= maxf(delta, 0.0)
+	if _page_remaining <= 0.0 and _page_index + 1 < _caption_pages.size():
+		_page_index += 1
+		_label.text = _caption_pages[_page_index]
+		_page_remaining += _duration_for_priority(int(_current.get(&"priority", PRIORITY_ALL)))
 	if _remaining <= 0.0:
 		_show_next()
 		return
@@ -131,6 +149,8 @@ func get_snapshot() -> Dictionary:
 		&"source": StringName(_current.get(&"source", &"")),
 		&"text": str(_current.get(&"text", "")),
 		&"display_text": _label.text if is_instance_valid(_label) else "",
+		&"caption_pages": _caption_pages.duplicate(),
+		&"page_index": _page_index,
 		&"priority": int(_current.get(&"priority", 0)),
 		&"repeat_count": _repeat_count,
 		&"remaining": maxf(_remaining, 0.0),
@@ -167,7 +187,44 @@ func _render_current() -> void:
 		return
 	var prefix := String(_current.get(&"source", &"AUDIO")).replace("_", " ")
 	var repeat_suffix := "  //  x%d" % _repeat_count if _repeat_count > 1 else ""
-	_label.text = "[%s]  %s%s" % [prefix, str(_current.get(&"text", "")), repeat_suffix]
+	var compact_large := _viewport_pixels != Vector2i.ZERO and (_viewport_pixels.x < 1000 or _viewport_pixels.y < 560) and _hud_text_scale > 1.25
+	if compact_large:
+		repeat_suffix = ""
+	# Keep the actual instruction; its decorative source tag need not consume a
+	# third line at the largest supported type size.
+	var full_text := ("" if compact_large else "[%s]  " % prefix) + str(_current.get(&"text", "")) + repeat_suffix
+	_caption_pages.assign([full_text])
+	if compact_large:
+		_caption_pages = _paginate_caption(full_text)
+	_page_index = 0
+	_page_remaining = _duration_for_priority(int(_current.get(&"priority", PRIORITY_ALL)))
+	_remaining = maxf(_remaining, _page_remaining * _caption_pages.size())
+	_label.text = _caption_pages[0]
+
+
+func _paginate_caption(text: String) -> Array[String]:
+	# Preserve every word at the requested size. Long compact captions use timed
+	# two-line pages instead of silently trimming the final instruction.
+	var font := _label.get_theme_font(&"font")
+	var font_size := _label.get_theme_font_size(&"font_size")
+	var width := maxf(_panel.offset_right - _panel.offset_left - 44.0, 100.0)
+	var lines: Array[String] = []
+	var line := ""
+	for word: String in text.split(" ", false):
+		var candidate := word if line.is_empty() else line + " " + word
+		if not line.is_empty() and font.get_string_size(candidate, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > width:
+			lines.append(line)
+			line = word
+		else:
+			line = candidate
+	if not line.is_empty():
+		lines.append(line)
+	var pages: Array[String] = []
+	for index: int in range(0, lines.size(), 2):
+		pages.append(lines[index] + ("\n" + lines[index + 1] if index + 1 < lines.size() else ""))
+	if pages.is_empty():
+		pages.append("")
+	return pages
 
 
 func _build_overlay() -> void:
@@ -196,16 +253,47 @@ func _build_overlay() -> void:
 	_apply_presentation()
 
 
+func apply_viewport_size(pixels: Vector2i) -> void:
+	_viewport_pixels = pixels
+	_apply_presentation()
+
+
+func _on_viewport_changed() -> void:
+	if DisplayServer.get_name() != "headless":
+		apply_viewport_size(DisplayServer.window_get_size())
+
+
 func _apply_presentation() -> void:
 	if not is_instance_valid(_panel) or not is_instance_valid(_label):
 		return
 	_panel.anchor_left = 0.25 + _safe_area * 0.5
 	_panel.anchor_right = 0.75 - _safe_area * 0.5
+	var pixels := _viewport_pixels
+	var compact := pixels != Vector2i.ZERO and (pixels.x < 1000 or pixels.y < 560)
+	_panel.anchor_top = 0.82 if compact else 0.87
+	_panel.anchor_bottom = _panel.anchor_top
+	if compact:
+		_panel.anchor_left = 0.025 + _safe_area
+		_panel.anchor_right = 0.64 - _safe_area
 	# A dedicated two-line strip below line scoring, above the control/instrument
 	# lane. Scale the strip with the text, not with the entire viewport height.
-	_panel.offset_top = -ceilf(52.0 * _caption_scale + 20.0)
+	_panel.offset_top = -ceilf((76.0 if compact else 52.0) * _caption_scale + 20.0)
 	_panel.offset_bottom = 0.0
-	_label.add_theme_font_size_override(&"font_size", maxi(roundi(20.0 * _caption_scale), 15))
+	_panel.offset_left = 0.0
+	_panel.offset_right = 0.0
+	_panel.scale = Vector2.ONE
+	if compact and _hud_text_scale > 1.25:
+		var canvas := get_viewport().get_visible_rect().size
+		var live_size := canvas * (1.0 - 2.0 * _safe_area)
+		var origin := canvas * _safe_area + live_size * (1.0 - _hud_scale) * 0.5
+		_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		_panel.offset_left = origin.x + 24.0 * _hud_scale
+		_panel.scale = Vector2.ONE * _hud_scale
+		_panel.offset_right = _panel.offset_left + maxf(live_size.x - 550.0, 500.0)
+		var height := 84.0 * _caption_scale + 24.0
+		_panel.offset_top = origin.y + (live_size.y - 160.0 - height) * _hud_scale
+		_panel.offset_bottom = _panel.offset_top + height
+	_label.add_theme_font_size_override(&"font_size", maxi(roundi((30.0 if compact else 20.0) * _caption_scale), 15))
 	var high_contrast := _style == &"HIGH_CONTRAST" or _global_high_contrast
 	var panel_style := StyleBoxFlat.new()
 	panel_style.bg_color = Color(0.0, 0.0, 0.0, 0.98 if high_contrast else 0.90)
@@ -221,6 +309,8 @@ func _apply_presentation() -> void:
 	panel_style.content_margin_bottom = 10.0
 	_panel.add_theme_stylebox_override(&"panel", panel_style)
 	_label.add_theme_color_override(&"font_color", Color.WHITE if high_contrast else Color("f7e5b2"))
+	if not _current.is_empty():
+		_render_current()
 
 
 func _duration_for_priority(priority: int) -> float:

@@ -4,7 +4,7 @@ class_name RiderDebrief
 ## The output is deliberately compact so UI, accessibility, tests, and future
 ## progression systems all share one explanation of what happened and what to do next.
 
-const VERSION: int = 1
+const VERSION: int = 2
 
 
 static func build(result: Dictionary, context: Dictionary = {}) -> Dictionary:
@@ -106,6 +106,8 @@ static func build(result: Dictionary, context: Dictionary = {}) -> Dictionary:
 		&"flow_uses": flow_uses,
 		&"flow_surges": flow_surges,
 		&"evidence": {
+			&"sector_context": sector_analysis.get(&"context", {}),
+			&"sector_deltas_usec": sector_analysis.get(&"deltas_usec", []),
 			&"valid": valid,
 			&"position": position,
 			&"crashes": crashes,
@@ -172,11 +174,20 @@ static func evaluate_follow_up(previous: Dictionary, current: Dictionary) -> Dic
 			receipt = "%d CLEAN PASSES // %d CONTACT%s" % [after_passes, after_contacts, "S" if after_contacts != 1 else ""]
 		&"SECTOR_PACE":
 			var before_delta := int(before.get(&"costliest_sector_delta_usec", 0))
-			var after_delta := int(after.get(&"costliest_sector_delta_usec", 0))
+			var sector := int(previous.get(&"costliest_sector", 0))
+			var deltas := _int_array(after.get(&"sector_deltas_usec", []))
+			# A different worst split is not evidence about the assigned objective.
+			# Legacy saves without a comparable benchmark retain the goal, not a
+			# fabricated improvement receipt.
+			if sector <= 0 or sector > deltas.size() or _dictionary(before.get(&"sector_context", {})).is_empty() or before.get(&"sector_context") != after.get(&"sector_context"):
+				return {&"focus_id": focus, &"status": &"NOT_COMPARABLE", &"achieved": false,
+					&"improved": false, &"receipt": "REPEAT THE SAME COURSE AND PACE TARGET",
+					&"previous_objective": str(previous.get(&"next_objective", ""))}
+			var after_delta := deltas[sector - 1]
 			var gain_usec := before_delta - after_delta
 			achieved = gain_usec >= 500_000
 			improved = gain_usec > 0
-			receipt = "COSTLIEST SPLIT GAINED %.2fs" % (float(maxi(gain_usec, 0)) / 1_000_000.0) if improved else "COSTLIEST SPLIT DID NOT IMPROVE"
+			receipt = "S%02d GAINED %.2fs" % [sector, float(gain_usec) / 1_000_000.0] if improved else "S%02d DID NOT IMPROVE" % sector
 		&"CONSISTENCY":
 			var before_variation := float(before.get(&"lap_variation_ratio", 0.0))
 			var after_variation := float(after.get(&"lap_variation_ratio", 0.0))
@@ -245,9 +256,10 @@ static func _sector_analysis(result: Dictionary, context: Dictionary) -> Diction
 	var best_sector := 0
 	var worst_sector := 0
 	var worst_target := 0
+	var deltas: Array[int] = []
 	for index: int in sectors.size():
 		var lap_sector := index % checkpoint_count
-		var start_ratio := 0.0
+		var start_ratio := float(lap_sector) / float(checkpoint_count)
 		var end_ratio := float(lap_sector + 1) / float(checkpoint_count)
 		if not ratios.is_empty():
 			end_ratio = clampf(ratios[mini(lap_sector, ratios.size() - 1)], 0.0, 1.0)
@@ -255,6 +267,7 @@ static func _sector_analysis(result: Dictionary, context: Dictionary) -> Diction
 				start_ratio = clampf(ratios[mini(lap_sector - 1, ratios.size() - 1)], 0.0, end_ratio)
 		var target_sector := roundi(float(target_total) * maxf(end_ratio - start_ratio, 0.0) / float(laps))
 		var delta := sectors[index] - target_sector if target_total > 0 else sectors[index]
+		deltas.append(delta)
 		if delta < best_delta:
 			best_delta = delta
 			best_sector = index + 1
@@ -263,6 +276,11 @@ static func _sector_analysis(result: Dictionary, context: Dictionary) -> Diction
 			worst_sector = index + 1
 			worst_target = target_sector
 	return {
+		&"context": {&"event_id": result.get(&"event_id", &""),
+			&"course_id": context.get(&"course_id", result.get(&"course_id", &"")),
+			&"ratios": ratios, &"checkpoint_count": checkpoint_count,
+			&"laps": laps, &"target_usec": target_total},
+		&"deltas_usec": deltas,
 		&"best_sector": best_sector,
 		&"best_delta_usec": best_delta,
 		&"worst_sector": worst_sector,

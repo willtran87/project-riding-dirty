@@ -109,6 +109,9 @@ func _apply_weather_profile(weather: StringName, track_id: StringName) -> void:
 	var base_ground_bottom: Color = profile[&"ground_bottom"]
 	var base_ground_horizon: Color = profile[&"ground_horizon"]
 	var base_sky_energy: float = profile[&"sky_energy"]
+	var lighting := preload("res://features/environment/district_lighting.gd").values(_district_id)
+	base_ambient_energy = lighting.x
+	base_sun_energy = lighting.y
 
 	_target_ambient = base_ambient
 	_target_ambient_energy = base_ambient_energy
@@ -159,15 +162,17 @@ func _apply_weather_profile(weather: StringName, track_id: StringName) -> void:
 			particle_color = Color(_target_fog.r, _target_fog.g, _target_fog.b, 0.18)
 			rain_like = false
 		&"NIGHT":
-			_target_ambient = base_ambient.lerp(Color("273b58"), 0.64).darkened(0.16)
-			_target_ambient_energy = base_ambient_energy * 0.56
+			# Night is a palette, not a visibility penalty. The existing moon and
+			# ambient fill must reveal receivers/ruts without extra shadow passes.
+			_target_ambient = base_ambient.lerp(Color("617e9e"), 0.64)
+			_target_ambient_energy = maxf(base_ambient_energy * 0.95, 0.42)
 			_target_fog = base_fog.lerp(Color("374f69"), 0.68).darkened(0.12)
 			_target_fog_light_energy = base_fog_energy * 0.5
 			_target_fog_density = maxf(base_fog_density * 1.75, 0.0018)
 			_target_fog_sky_affect = minf(base_fog_sky_affect + 0.12, 0.5)
 			_target_sun = base_sun.lerp(Color("8db9ef"), 0.72)
-			_target_sun_energy = base_sun_energy * 0.22
-			_target_sun_rotation = Vector3(-10.0, base_sun_rotation.y, 0.0)
+			_target_sun_energy = base_sun_energy * 0.38
+			_target_sun_rotation = Vector3(-32.0, base_sun_rotation.y, 0.0)
 			_target_sky_top = base_sky_top.darkened(0.64)
 			_target_sky_horizon = base_sky_horizon.lerp(Color("263d5e"), 0.78).darkened(0.34)
 			_target_ground_bottom = base_ground_bottom.darkened(0.62)
@@ -282,6 +287,7 @@ func get_snapshot() -> Dictionary:
 		&"target_particle_intensity": clampf(_target_weather_intensity, 0.0, 1.0),
 		&"target_fog_density": _target_fog_density,
 		&"target_sun_energy": _target_sun_energy,
+		&"target_ambient_energy": _target_ambient_energy,
 	}
 
 
