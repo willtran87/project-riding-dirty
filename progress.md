@@ -1,5 +1,13 @@
 Original prompt: Resolve the complete race-experience backlog, make the authoritative track drive every consumer, and ship the latest production build on 127.0.0.1:8777.
 
+## Accessibility/coaching polish publication — 2026-09-27
+
+- Committed the two A-grade implementation batches as source `097a96b32ed5bbf93ea15cc5f81d71e32acb1012` and pushed `main`. Remote inspection found no open PRs or development branches; the work was already on main, so no synthetic merge was created. Only `main` and the required `gh-pages` deployment branch remain, with matching local/remote tips.
+- Published the exact committed `web/` tree as `gh-pages` commit `b1314d99ff831070c6dc35b7532cd09822109234`, preserving deployment history. GitHub Pages workflow `36299208986` completed successfully. Source web tree and deployment tree are identical.
+- Independent public download verifies `index.53d69952abbb.pck`, 5,552,496 bytes, SHA-256 `53d69952abbba37cd735da15c6ce0f72f6e05a8403ed46f75d732b12805509e5`. The previous `index.e76e41bbcf95.pck` returns 404. Public site: https://willtran87.github.io/project-riding-dirty/.
+- Public browser verification: the prescribed shared-action client opens Quarry Event 01/19 with schema 13 and no console-error artifact (`output/published-a-grade-required-client/`). The web-game/high-resolution verification skills drove additional live-racing and Flow-feedback checks at 2560x1600, 1280x720 and 844x390. All three request the exact published PCK, report no console/page errors or document overflow, and their screenshots were inspected (`output/published-a-grade-visual/`). These software-rendered checks are not physical-device performance certification.
+- Re-ran all 18 delivery/recovery and four architecture-boundary tests before committing; all pass. The implementation's 109-probe/six-activity gate and final-source focused regression evidence remain recorded below. Publishing does not close the explicitly outstanding engineering, human or device acceptance work in `docs/A_GRADE_BACKLOG.md`.
+
 ## A-grade program: second implementation batch — 2026-09-27
 
 - Accessibility: repaired compact large-text warning/instrument/caption/decision collisions, retained 175% type, wrapped the Flow instrument hint and suppressed lower-priority receipts while safety warnings are visible. Long compact captions use word-preserving timed pages. Added eight geometry combinations and rendered captures under `output/a-grade-access-matrix/`; the rendered native viewport is 693x390 with an injected compact 844x390 layout profile, not a claimed physical-phone result.
