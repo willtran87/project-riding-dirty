@@ -40,6 +40,19 @@ func _run() -> void:
 	)
 
 	var crash_result := result.duplicate(true)
+	var improved_sector_result := result.duplicate(true)
+	improved_sector_result[&"sector_times_usec"][2] = 14_000_000
+	improved_sector_result[&"sector_times_usec"][6] = 16_000_000
+	var sector_follow_up := RIDER_DEBRIEF_SCRIPT.evaluate_follow_up(sector_debrief, RIDER_DEBRIEF_SCRIPT.build(improved_sector_result, context))
+	_check(sector_follow_up.status == &"CLEARED" and str(sector_follow_up.receipt).contains("S03 GAINED 1.00s"), "Follow-up compared a different worst sector instead of the assigned split")
+	var different_context := context.duplicate(true)
+	different_context[&"rival_target_usec"] = 110_000_000
+	var incomparable := RIDER_DEBRIEF_SCRIPT.evaluate_follow_up(sector_debrief, RIDER_DEBRIEF_SCRIPT.build(improved_sector_result, different_context))
+	_check(incomparable.status == &"NOT_COMPARABLE" and not incomparable.achieved, "Changed benchmark generated a false progress receipt")
+	var equal_context := context.duplicate(true)
+	equal_context.erase(&"checkpoint_progress_ratios")
+	var equal_debrief := RIDER_DEBRIEF_SCRIPT.build(result, equal_context)
+	_check(equal_debrief.costliest_sector == 3 and equal_debrief.costliest_sector_delta_usec == 2_500_000, "Uniform checkpoint fallback allocated unequal sector targets")
 	crash_result[&"crashes"] = 2
 	crash_result[&"recoveries"] = 2
 	var crash_debrief := RIDER_DEBRIEF_SCRIPT.build(crash_result, context)

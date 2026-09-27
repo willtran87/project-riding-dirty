@@ -103,6 +103,11 @@ func _run() -> void:
 	add_child(audio)
 	await get_tree().process_frame
 	feed.clear()
+	audio.call(&"_on_flow_denied", {&"technique": &"BRACE", &"required": 20.0, &"available": 8.0})
+	_check(str(feed.get_snapshot().get(&"text", "")).contains("BRACE NEEDS 20")
+		and not str(feed.get_snapshot().get(&"text", "")).contains("BOOST"),
+		"Flow denial caption misnamed a defensive technique as boost")
+	feed.clear()
 	audio.set("_last_commentary_feedback_usec", -1_000_000)
 	audio.call(&"_play_commentary_feedback", &"WARNING", "PENALTY // COURSE CUT")
 	var audio_commentary := feed.get_snapshot()

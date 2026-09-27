@@ -1,5 +1,7 @@
 extends CanvasLayer
 class_name GarageUi
+
+const SETUP_PRESENTER := preload("res://features/garage/garage_setup_presenter.gd")
 ## Setup selection and purchase surface projected from the persistent Profile autoload.
 var _web_strategy_cache: Dictionary = {}
 
@@ -956,18 +958,18 @@ func get_setup_comparison_snapshot(setup: StringName) -> Dictionary:
 	var selected := get_setup_runtime_snapshot(setup)
 	var baseline := get_setup_runtime_snapshot(&"BALANCED")
 	var deltas := {
-		&"drive_percent": _runtime_delta_percent(selected, baseline, &"engine_force"),
-		&"grip_percent": _runtime_delta_percent(selected, baseline, &"lateral_grip"),
-		&"suspension_percent": _runtime_delta_percent(selected, baseline, &"spring_stiffness"),
-		&"speed_percent": _runtime_delta_percent(selected, baseline, &"maximum_speed_mps"),
-		&"preload_percent": _runtime_delta_percent(selected, baseline, &"preload_impulse"),
-		&"braking_percent": _runtime_delta_percent(selected, baseline, &"brake_force"),
+		&"drive_percent": SETUP_PRESENTER.runtime_delta_percent(selected, baseline, &"engine_force"),
+		&"grip_percent": SETUP_PRESENTER.runtime_delta_percent(selected, baseline, &"lateral_grip"),
+		&"suspension_percent": SETUP_PRESENTER.runtime_delta_percent(selected, baseline, &"spring_stiffness"),
+		&"speed_percent": SETUP_PRESENTER.runtime_delta_percent(selected, baseline, &"maximum_speed_mps"),
+		&"preload_percent": SETUP_PRESENTER.runtime_delta_percent(selected, baseline, &"preload_impulse"),
+		&"braking_percent": SETUP_PRESENTER.runtime_delta_percent(selected, baseline, &"brake_force"),
 	}
 	return {
 		&"setup": setup,
 		&"baseline": &"BALANCED",
 		&"deltas": deltas,
-		&"label": _format_setup_comparison(setup, deltas),
+		&"label": SETUP_PRESENTER.format_setup_comparison(setup, deltas),
 	}
 
 
@@ -1009,16 +1011,16 @@ func get_setup_decision_snapshot(setup: StringName, activity: StringName = &"") 
 		&"selected_owned": bool(selected_purchase.get(&"owned", false)),
 		&"selected_affordable": bool(selected_purchase.get(&"affordable", false)),
 		&"selected_shortfall": maxi(int(selected_purchase.get(&"shortfall", 0)), 0),
-		&"metrics": _setup_decision_metrics(equipped_runtime, selected_runtime, recommended_runtime),
-		&"selected_vs_equipped": _runtime_deltas(selected_runtime, equipped_runtime),
-		&"recommended_vs_equipped": _runtime_deltas(recommended_runtime, equipped_runtime),
+		&"metrics": SETUP_PRESENTER.setup_decision_metrics(equipped_runtime, selected_runtime, recommended_runtime),
+		&"selected_vs_equipped": SETUP_PRESENTER.runtime_deltas(selected_runtime, equipped_runtime),
+		&"recommended_vs_equipped": SETUP_PRESENTER.runtime_deltas(recommended_runtime, equipped_runtime),
 		&"sources": {
 			&"kit": "DRIVE / BASE GRIP / TOP SPEED",
 			&"tune": "GEARING / TIRE SUPPORT / SUSPENSION / PRELOAD / BRAKES",
 			&"build": "BIKE / INSTALLED PARTS / CONDITION",
 			&"assists": "CONTROL RESPONSE ONLY // NOT INCLUDED IN BUILD BARS",
 		},
-		&"label": _format_setup_decision(
+		&"label": SETUP_PRESENTER.format_setup_decision(
 			equipped_setup, setup, recommended_setup, recommended_tune, active_tune
 		),
 	}
@@ -1456,7 +1458,7 @@ func _panel_style(background: Color, border: Color, border_width: int) -> StyleB
 
 func _refresh() -> void:
 	var setup := SETUPS[_selected_index]
-	var data := _setup_data(setup)
+	var data := SETUP_PRESENTER.setup_data(setup)
 	var decision := get_setup_decision_snapshot(setup)
 	var metrics := decision.get(&"metrics", {}) as Dictionary
 	_setup_name.text = str(data.get(&"name", setup))
@@ -2677,7 +2679,7 @@ func _saved_build_pair_comparison(candidate: Dictionary, reference: Dictionary) 
 	var reference_runtime := _saved_build_runtime(reference)
 	if candidate_runtime.is_empty() or reference_runtime.is_empty():
 		return {}
-	var deltas := _runtime_deltas(candidate_runtime, reference_runtime)
+	var deltas := SETUP_PRESENTER.runtime_deltas(candidate_runtime, reference_runtime)
 	return {
 		&"deltas": deltas,
 		&"label": "VS REFERENCE  //  DRIVE %s  GRIP %s  SPEED %s  SUSP %s  BRAKE %s" % [
@@ -3707,58 +3709,6 @@ func _set_label_color(label: Label, color: Color) -> void:
 	label.add_theme_color_override(&"font_color", color)
 
 
-func _setup_data(setup: StringName) -> Dictionary:
-	match setup:
-		&"TRAIL":
-			return {&"name": "TRAIL KIT", &"tagline": "STEADY, SURE-FOOTED, HARD TO RATTLE", &"description": "Forgiving grip trades straight-line speed for calmer line control.", &"power": 5.0, &"grip": 9.0, &"suspension": 7.0, &"speed": 5.0}
-		&"ATTACK":
-			return {&"name": "ATTACK KIT", &"tagline": "POWER FIRST. CONSEQUENCES LATER.", &"description": "Hard drive and top speed trade lateral grip for expert pace.", &"power": 9.0, &"grip": 5.0, &"suspension": 7.0, &"speed": 10.0}
-		_:
-			return {&"name": "BALANCED", &"tagline": "THE BASELINE THAT NEVER MAKES EXCUSES", &"description": "Predictable power and grip make every Quarry line readable.", &"power": 7.0, &"grip": 7.0, &"suspension": 7.0, &"speed": 7.0}
-
-
-func _runtime_delta_percent(selected: Dictionary, baseline: Dictionary, key: StringName) -> int:
-	var reference := float(baseline.get(key, 0.0))
-	if is_zero_approx(reference):
-		return 0
-	return roundi((float(selected.get(key, reference)) / reference - 1.0) * 100.0)
-
-
-func _format_setup_comparison(setup: StringName, deltas: Dictionary) -> String:
-	if setup == &"BALANCED":
-		return "REFERENCE KIT  //  NEUTRAL DRIVE, GRIP, AND SPEED"
-	var metrics := [
-		["DRIVE", int(deltas.get(&"drive_percent", 0))],
-		["GRIP", int(deltas.get(&"grip_percent", 0))],
-		["SPEED", int(deltas.get(&"speed_percent", 0))],
-	]
-	var tokens := PackedStringArray(["VS BALANCED"])
-	for metric: Array in metrics:
-		var amount := int(metric[1])
-		tokens.append("%s %s%d%%" % [str(metric[0]), "+" if amount > 0 else "", amount])
-	return "  //  ".join(tokens)
-
-
-func _format_setup_decision(
-	equipped_setup: StringName,
-	selected_setup: StringName,
-	recommended_setup: StringName,
-	recommended_tune: StringName,
-	active_tune: StringName
-) -> String:
-	if equipped_setup == selected_setup and equipped_setup == recommended_setup and active_tune == recommended_tune:
-		return "EQUIPPED + EVENT PLAN  //  %s KIT + %s TUNE" % [
-			String(equipped_setup).replace("_", " "),
-			String(active_tune).replace("_", " "),
-		]
-	return "EQUIPPED %s  //  VIEWING %s  //  EVENT %s + %s" % [
-		String(equipped_setup).replace("_", " "),
-		String(selected_setup).replace("_", " "),
-		String(recommended_setup).replace("_", " "),
-		String(recommended_tune).replace("_", " "),
-	]
-
-
 func _setup_metric_bar(fill_color: Color) -> ProgressBar:
 	var bar := ProgressBar.new()
 	bar.min_value = 0.0
@@ -3786,37 +3736,6 @@ func _tune_dictionary(tune_id: StringName) -> Dictionary:
 		if StringName(preset.get(&"preset_id", &"")) == tune_id:
 			return (preset.get(&"tune", {}) as Dictionary).duplicate(true)
 	return {}
-
-
-func _runtime_deltas(candidate: Dictionary, reference: Dictionary) -> Dictionary:
-	return {
-		&"drive_percent": _runtime_delta_percent(candidate, reference, &"engine_force"),
-		&"grip_percent": _runtime_delta_percent(candidate, reference, &"lateral_grip"),
-		&"suspension_percent": _runtime_delta_percent(candidate, reference, &"spring_stiffness"),
-		&"speed_percent": _runtime_delta_percent(candidate, reference, &"maximum_speed_mps"),
-		&"preload_percent": _runtime_delta_percent(candidate, reference, &"preload_impulse"),
-		&"braking_percent": _runtime_delta_percent(candidate, reference, &"brake_force"),
-	}
-
-
-func _setup_decision_metrics(equipped: Dictionary, selected: Dictionary, recommended: Dictionary) -> Dictionary:
-	return {
-		&"POWER": _metric_row(equipped, selected, recommended, &"engine_force", 850.0, 1750.0),
-		&"GRIP": _metric_row(equipped, selected, recommended, &"lateral_grip", 450.0, 850.0),
-		&"SUSPENSION": _metric_row(equipped, selected, recommended, &"spring_stiffness", 16_000.0, 24_000.0),
-		&"TOP SPEED": _metric_row(equipped, selected, recommended, &"maximum_speed_mps", 23.0, 43.0),
-	}
-
-
-func _metric_row(
-	equipped: Dictionary, selected: Dictionary, recommended: Dictionary,
-	key: StringName, minimum: float, maximum: float
-) -> Dictionary:
-	return {
-		&"equipped": clampf(inverse_lerp(minimum, maximum, float(equipped.get(key, minimum))) * 10.0, 0.0, 10.0),
-		&"selected": clampf(inverse_lerp(minimum, maximum, float(selected.get(key, minimum))) * 10.0, 0.0, 10.0),
-		&"recommended": clampf(inverse_lerp(minimum, maximum, float(recommended.get(key, minimum))) * 10.0, 0.0, 10.0),
-	}
 
 
 func _on_profile_changed(_cash: int, _reputation: int, _setup: StringName) -> void:

@@ -552,6 +552,9 @@ func get_session_config() -> RaceSessionConfig:
 
 func get_session_snapshot() -> Dictionary:
 	var pace := get_pack_pace_snapshot()
+	var classification := get_classification_snapshot()
+	var displayed_position := preload("res://features/race/race_standing_projection.gd").player_position(
+		classification, int(pace.get(&"field_position", 1)))
 	var presentation_phase := _phase_name()
 	return {
 		&"state": state,
@@ -591,7 +594,7 @@ func get_session_snapshot() -> Dictionary:
 		&"total_laps": _session_config.laps,
 		&"current_checkpoint": _expected_checkpoint,
 		&"checkpoint_count": _checkpoint_data.size(),
-		&"position": int(pace.get(&"field_position", 1)),
+		&"position": displayed_position,
 		&"field_size": int(pace.get(&"field_size", _session_config.field_size)),
 		&"gap_ahead": float(pace.get(&"gap_ahead", -1.0)),
 		&"gap_behind": float(pace.get(&"gap_behind", -1.0)),
@@ -601,7 +604,7 @@ func get_session_snapshot() -> Dictionary:
 		&"lap_times_usec": _lap_times_usec.duplicate(),
 		&"holeshot_rider_id": _race_pack.get_holeshot_rider_id() if _race_pack != null else &"",
 		&"elimination": get_elimination_snapshot(),
-		&"classification": get_classification_snapshot(),
+		&"classification": classification,
 		&"integrity": _integrity_snapshot.duplicate(true),
 		&"player_metrics": _player_race_metrics.get_snapshot(),
 		&"gate_launch": get_gate_launch_snapshot(),

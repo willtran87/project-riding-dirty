@@ -110,27 +110,31 @@ func _activity_anchors(
 		]
 	if route.size() < 2:
 		return []
-	var start_direction := _flat_direction(route[1] - route[0])
 	var finish_direction := _flat_direction(route[-1] - route[-2])
 	return [
 		# Keep the opening landmark beyond the dense launch HUD. At this distance
 		# the overhead arch reads as a destination in the world instead of sitting
 		# beneath the minimap or classification card while the field is staged.
-		_centerline_transform(route[0], start_direction, 34.0, 6.55),
+		_route_arch_transform(route, 34.0, 6.55),
 		_trackside_transform(route[-1], finish_direction, track_width, -1.0, -14.0),
 	]
 
 
-func _centerline_transform(
-	center: Vector3,
-	direction: Vector3,
-	forward_offset: float,
-	height: float
-) -> Transform3D:
-	var flat_direction := _flat_direction(direction)
-	var position := center + flat_direction * forward_offset + Vector3.UP * height
-	var yaw := atan2(flat_direction.x, flat_direction.z)
-	return Transform3D(Basis(Vector3.UP, yaw), position)
+func _route_arch_transform(route: PackedVector3Array, distance: float, height: float) -> Transform3D:
+	# Walk the actual route: extrapolating a flat start tangent buries the arch
+	# on uphill starts and can put the chase camera inside its sign.
+	var remaining := maxf(distance, 0.0)
+	for index: int in range(1, route.size()):
+		var segment := route[index] - route[index - 1]
+		var length := Vector2(segment.x, segment.z).length()
+		if length <= 0.001:
+			continue
+		if remaining <= length or index == route.size() - 1:
+			var center := route[index - 1].lerp(route[index], clampf(remaining / length, 0.0, 1.0))
+			var direction := _flat_direction(segment)
+			return Transform3D(Basis(Vector3.UP, atan2(direction.x, direction.z)), center + Vector3.UP * height)
+		remaining -= length
+	return Transform3D(Basis.IDENTITY, route[0] + Vector3.UP * height)
 
 
 func _trackside_transform(
@@ -258,7 +262,8 @@ func _add_landmark_labels(root: Node3D, role: String, wide_arch: bool = false) -
 	title.modulate = Color("f7e5b2")
 	title.outline_modulate = Color("081014")
 	title.outline_size = 12
-	title.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	title.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	title.rotation.y = PI
 	title.no_depth_test = false
 	root.add_child(title)
 
@@ -277,7 +282,8 @@ func _add_landmark_labels(root: Node3D, role: String, wide_arch: bool = false) -
 	identity_label.modulate = _accent.lightened(0.18)
 	identity_label.outline_modulate = Color("081014")
 	identity_label.outline_size = 10
-	identity_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	identity_label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	identity_label.rotation.y = PI
 	identity_label.no_depth_test = false
 	root.add_child(identity_label)
 

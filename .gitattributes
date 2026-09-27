@@ -1,2 +1,4 @@
 *.pck binary
 *.wasm binary
+# Generated runtime hashes describe exact bytes, including line endings.
+/web/game/*.js -text

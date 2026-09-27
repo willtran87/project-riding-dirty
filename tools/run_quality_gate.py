@@ -51,6 +51,8 @@ QUICK_PROBES = (
     "rider_graphics_customization_probe.tscn",
     "presentation_contract_probe.tscn",
     "hud_race_readability_probe.tscn",
+    "hud_polish_probe.tscn",
+    "hud_accessibility_matrix_probe.tscn",
     "runtime_optimization_probe.tscn",
     "individual_assists_probe.tscn",
     "camera_modes_probe.tscn",
@@ -164,6 +166,7 @@ def main() -> int:
             "--resolution", "2560x1600", "--position", "0,0",
         ]
         _run("Godot parser/editor scan", headless + ["--editor", "--quit"], args.timeout)
+        _run("Architecture boundaries", [sys.executable, "-m", "unittest", "tests.test_architecture_boundaries", "-v"], args.timeout)
 
         probe_dir = ROOT / "features" / "testing"
         probe_names = (

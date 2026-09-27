@@ -1,5 +1,17 @@
 # Riding Dirty V28 Production Readiness
 
+## Candidate status — 2026-09-27
+
+The A-grade improvement program is **in progress**, not complete. The local candidate adds compact HUD composition, warning priority, canonical position display, shared district exposure/material refinements and route-height-safe physical sponsor signs. Work and remaining acceptance are tracked in `docs/A_GRADE_BACKLOG.md`; the visual specification is `docs/ART_DIRECTION.md`.
+
+The second batch adds large-text lane/caption fixes, contextual Academy Flow teaching, correct sector-coaching follow-up, pure presentation/persistence collaborators, commentary/music ducking and more readable night routes. The older exhaustive gate below is historical; current results belong to the dated progress entry. Real-device frame pacing, representative-player grading, the complete accessibility matrix and broader visual/architecture work remain open.
+
+The last recorded publication is source `054668e`, documentation/main `b5259fe`, Pages `b4990fb`, package `index.e76e41bbcf95.pck`, per the 2026-09-12 release log in `progress.md`. This implementation does not publish a new release. The local package authority is `web/build-manifest.json`, not the historical hashes below.
+
+Current local package: `index.53d69952abbb.pck`, 5,552,496 bytes. The 109-probe/six-activity full gate passes, followed by eleven final-source focused probes covering late rendered-review corrections. Eighteen delivery/recovery tests and four architecture-boundary tests also pass. Exact-package browser racing/Flow checks pass at 2560x1600, 1280x720 and 844x390 with no console/page errors or document overflow; evidence is under `output/a-grade-completion-visual/` and `output/a-grade-completion-required-client/`. Matched district/weather captures are under `output/a-grade-weather-matrix/`. See `progress.md` for the exact hash and run-order limitations. Human/device acceptance must not be inferred from these artifacts.
+
+## Historical V28 technical coverage
+
 This is the release-evidence map for `0.3.8-racecraft-v28`. “Ready” means the implementation has a deterministic contract, a representative playable smoke, packaged-browser evidence, or a combination of those. It is a technical release-candidate status, not proof of taste-dependent qualities. There are no known critical release blockers; representative player validation remains required for explicitly subjective goals.
 
 | Goal | Release evidence | Status |
@@ -31,7 +43,7 @@ This is the release-evidence map for `0.3.8-racecraft-v28`. “Ready” means th
 
 Subjective and physical-device acceptance is governed by `docs/PLAYER_VALIDATION_PROTOCOL.md`; the complete findings disposition is recorded in `docs/ENHANCEMENT_RESOLUTION_LEDGER.md`. Previous/PB history now also provides sector opportunity, execution-metric deltas, honest plan/condition confound classification, and a debrief-aware next-run recommendation through one shared Garage/Web authority.
 
-## Current release evidence
+## Historical release evidence (preceding this candidate)
 
 - Full source gate: parser/editor scan, all 104 discovered probes, and Academy, Circuit, Pine Enduro, Mesa MX, Freestyle, and Discovery smokes pass.
 - Opponent challenge: the deterministic 22-simulation matrix covers all three tracks and all five difficulty modes; strong and elite pressured samples tactically earn and spend Flow while preserving starter/upgraded placement, contact-rate, launch-safety, and replay-identity contracts.

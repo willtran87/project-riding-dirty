@@ -1621,7 +1621,7 @@ func _on_flow_denied(payload: Dictionary) -> void:
 	_play(&"flow_denied", lerpf(1.04, 0.90, shortage_ratio), FLOW_DENIED_CUE_VOLUME_DB)
 	_request_audio_caption(
 		&"BIKE",
-		"BOOST NOT READY  //  NEED %.0f FLOW" % required,
+		"FLOW NOT READY  //  %s NEEDS %.0f" % [_caption_context(payload.get(&"technique", &"SURGE")), required],
 		CAPTION_PRIORITY_IMPORTANT
 	)
 
@@ -1767,6 +1767,22 @@ static func ensure_audio_buses() -> Dictionary:
 		low_pass.cutoff_hz = 6200.0
 		low_pass.resonance = 0.18
 		AudioServer.add_bus_effect(music_index, low_pass)
+	# Sidechain compression preserves settings and releases naturally when speech
+	# stops. Installing by resource name keeps scene reloads strictly idempotent.
+	var has_ducker := false
+	for effect_index: int in AudioServer.get_bus_effect_count(music_index):
+		if AudioServer.get_bus_effect(music_index, effect_index).resource_name == "CommentaryClarity":
+			has_ducker = true
+	if not has_ducker:
+		var ducker := AudioEffectCompressor.new()
+		ducker.resource_name = "CommentaryClarity"
+		ducker.sidechain = COMMENTARY_BUS_NAME
+		ducker.threshold = -26.0
+		ducker.ratio = 2.5
+		ducker.attack_us = 15000.0
+		ducker.release_ms = 300.0
+		ducker.gain = 0.0
+		AudioServer.add_bus_effect(music_index, ducker)
 	return {
 		&"music": music_index,
 		&"feedback": sfx_index,

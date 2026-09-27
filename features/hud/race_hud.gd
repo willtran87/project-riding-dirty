@@ -1,5 +1,8 @@
 extends CanvasLayer
 class_name RaceHud
+
+const RESULTS_PRESENTER := preload("res://features/hud/race_results_presenter.gd")
+const FLOW_COACH := preload("res://features/career/academy_flow_coach.gd")
 ## Responsive race presentation projected from bike and race signals.
 
 signal results_presented(result: Dictionary)
@@ -11,6 +14,9 @@ const ACADEMY_TRANSMISSION_TRACKER_SCRIPT := preload("res://features/career/acad
 const ACADEMY_SURFACE_TRACKER_SCRIPT := preload("res://features/career/academy_surface_tracker.gd")
 const PODIUM_CEREMONY_SCRIPT := preload("res://features/hud/podium_ceremony.gd")
 const SPONSOR_CONTRACT_CATALOG := preload("res://features/career/sponsor_contract_catalog.gd")
+const MESSAGE_POLICY := preload("res://features/hud/race_message_policy.gd")
+const STANDING_PRESENTER := preload("res://features/race/race_standing_projection.gd")
+const LAYOUT_PRESENTER := preload("res://features/hud/race_hud_layout.gd")
 
 const CREAM := Color("f7e5b2")
 const AMBER := Color("ffb52d")
@@ -165,11 +171,19 @@ var _results_layout_refresh_queued: bool = false
 var _last_career_payoff: Dictionary = {}
 var _last_freestyle_trick: Dictionary = {}
 var _condition_snapshot: Dictionary = {}
+var _compact_hud: bool = false
+var _layout_presenter := LAYOUT_PRESENTER.new()
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build_hud()
+	for label: Label in [_message_label, _integrity_label, _racecraft_label]:
+		label.add_theme_stylebox_override(&"normal", preload("res://features/hud/race_feedback_panel.tres"))
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	get_viewport().size_changed.connect(_on_hud_viewport_changed)
+	_on_hud_viewport_changed()
 	EventBus.race_countdown_changed.connect(_on_countdown_changed)
 	EventBus.race_started.connect(_on_race_started)
 	EventBus.checkpoint_passed.connect(_on_checkpoint_passed)
@@ -275,9 +289,9 @@ func update_session_snapshot(snapshot: Dictionary) -> void:
 	_phase_label.modulate = _phase_color(phase)
 	_lap_label.text = "LAP %d / %d" % [mini(current_lap, total_laps), total_laps]
 	_standings_panel.visible = _activity not in [&"FREESTYLE", &"DISCOVERY", &"ACADEMY"]
-	_phase_label.visible = _standings_panel.visible
-	_lap_label.visible = _standings_panel.visible
-	_flag_label.visible = _standings_panel.visible
+	_phase_label.visible = _standings_panel.visible and not _compact_hud
+	_lap_label.visible = _standings_panel.visible and not _compact_hud
+	_flag_label.visible = _standings_panel.visible and not _compact_hud
 	var elapsed_usec := int(snapshot.get(&"elapsed_usec", snapshot.get(&"race_time_usec", -1)))
 	if elapsed_usec >= 0:
 		_timer_label.text = _format_usec(elapsed_usec)
@@ -325,6 +339,9 @@ func update_classification(classification: Array) -> void:
 			_classification.append((value as Dictionary).duplicate())
 	_course_map.call(&"set_racers", _classification)
 	_refresh_live_standings()
+	update_field(STANDING_PRESENTER.player_position(_classification, 1), _classification.size(),
+		float(_session_snapshot.get(&"gap_ahead_m", _session_snapshot.get(&"gap_ahead", -1.0))),
+		float(_session_snapshot.get(&"gap_behind_m", _session_snapshot.get(&"gap_behind", -1.0))))
 
 
 func set_classification(classification: Array) -> void:
@@ -997,11 +1014,20 @@ func _update_gate_launch_feedback(snapshot: Dictionary, phase: StringName) -> vo
 func _process(delta: float) -> void:
 	_update_control_hints(delta)
 	_update_flow_denied_feedback(delta)
-	_message_label.visible = not (
+	_message_label.visible = not _message_label.text.is_empty() and not _integrity_label.visible and not (
 		_line_label.is_visible_in_tree()
 		and not _line_label.text.is_empty()
 		and _message_label.text == _line_label.text
 	)
+	_racecraft_label.visible = not _racecraft_label.text.is_empty() and not _integrity_label.visible
+	if _compact_hud and _text_scale > 1.25:
+		# Critical text owns the left lane at large type; scoring remains on Results.
+		var critical := _message_label.visible or _integrity_label.visible or _gate_launch_label.visible
+		_line_label.visible = not critical and (_activity != &"ACADEMY" or bool(_academy_presentation.get(&"show_line_feedback", false)))
+		_line_score_label.visible = _line_label.visible
+		_reward_label.visible = not critical
+		if _message_label.visible or _integrity_label.visible:
+			_gate_launch_label.visible = false
 	# Start feedback owns its lifetime; technique events must never prolong GO.
 	if _go_time > 0.0:
 		_go_time = maxf(_go_time - delta, 0.0)
@@ -1264,6 +1290,7 @@ func get_hud_customization_snapshot() -> Dictionary:
 	return {
 		&"activity": _activity,
 		&"detail": _hud_detail,
+		&"compact": _compact_hud,
 		&"scale": _hud_scale,
 		&"safe_area": _hud_safe_area,
 		&"reduced_flashes": _reduced_flashes,
@@ -1290,9 +1317,56 @@ func _apply_hud_preferences() -> void:
 		return
 	_live_hud_root.visible = _hud_detail != &"OFF"
 	_focused_hud_layer.visible = _hud_detail in [&"FULL", &"FOCUSED"]
-	_full_hud_layer.visible = _hud_detail == &"FULL"
-	_assist_label.visible = _hud_detail == &"FULL"
+	_full_hud_layer.visible = _hud_detail == &"FULL" and not _compact_hud
+	_assist_label.visible = _hud_detail == &"FULL" and not _compact_hud
+	_best_label.visible = not _compact_hud or _activity in [&"FREESTYLE", &"DISCOVERY"]
+	_title_label.visible = not _compact_hud
+	var competitive := _activity not in [&"FREESTYLE", &"DISCOVERY", &"ACADEMY"]
+	_phase_label.visible = competitive and not _compact_hud
+	_lap_label.visible = competitive and not _compact_hud
+	_flag_label.visible = competitive and not _compact_hud
+	_reward_label.visible = true
+	_apply_activity_presentation_scope()
 	_refresh_live_hud_transform()
+	_layout_presenter.apply({&"instruments": _live_hud_root.get_node("RiderInstruments"),
+		&"speed": _speed_label, &"units": _speed_units_label, &"gear": _gear_label,
+		&"speed_bar": _speed_bar, &"flow": _flow_label, &"flow_bar": _flow_bar,
+		&"flow_hint": _flow_hint_label, &"field": _field_label, &"message": _message_label,
+		&"integrity": _integrity_label, &"decision": _racecraft_label, &"line": _line_label,
+		&"line_score": _line_score_label, &"map": _course_map, &"timer": _timer_label,
+		&"checkpoint": _checkpoint_label, &"gate": _gate_launch_label,
+		&"reward": _reward_label}, _compact_hud, _text_scale)
+
+
+func _on_hud_viewport_changed() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	apply_hud_viewport_size(Vector2(DisplayServer.window_get_size()))
+
+
+func apply_hud_viewport_size(pixels: Vector2) -> void:
+	# Window pixels, not the 1600x900 logical canvas, decide the breakpoint.
+	_compact_hud = pixels.x < 1000.0 or pixels.y < 560.0
+	_apply_hud_preferences()
+	_flow_text_key.clear()
+	update_flow(_flow_bar.value, StringName(_racecraft_snapshot.get(&"active_flow_mode", &"NONE")) == &"SURGE")
+
+
+func get_readability_snapshot() -> Dictionary:
+	return {&"compact": _compact_hud, &"field": _field_label.text,
+		&"classification_position": STANDING_PRESENTER.player_position(_classification, -1),
+		&"message": _message_label.text, &"message_visible": _message_label.is_visible_in_tree(),
+		&"decision": _racecraft_label.text, &"integrity_visible": _integrity_label.is_visible_in_tree(),
+		&"instrument_rect": (_live_hud_root.get_node("RiderInstruments") as Control).get_rect(),
+		&"instrument_global_rect": (_live_hud_root.get_node("RiderInstruments") as Control).get_global_rect(),
+		&"message_rect": _message_label.get_global_rect(),
+		&"field_rect": _field_label.get_global_rect(),
+		&"decision_rect": _racecraft_label.get_global_rect(),
+		&"gate_rect": _gate_launch_label.get_global_rect(),
+		&"line_rect": _line_label.get_global_rect(),
+		&"line_visible": _line_label.is_visible_in_tree(),
+		&"flow_font_size": _flow_label.get_theme_font_size(&"font_size"),
+		&"message_font_size": _message_label.get_theme_font_size(&"font_size")}
 
 
 func _refresh_live_hud_transform() -> void:
@@ -1359,6 +1433,12 @@ func update_flow(value: float, boosting: bool) -> void:
 		"CLEAN LINES BUILD FLOW"
 	)
 	_flow_hint_label.modulate = CYAN if ready or active_mode != &"NONE" else CREAM
+	if _compact_hud:
+		_flow_label.text = "FLOW %03d%s" % [roundi(value), " READY" if ready else ""]
+		if ready and active_mode == &"NONE":
+			_flow_hint_label.text = "%s: %s" % [binding, mode]
+		if active_mode == &"NONE" and not ready and cost > 0.0:
+			_flow_hint_label.text = "%d MORE: %s" % [ceili(maxf(cost - value, 0.0)), mode]
 	_flow_cost_marker.visible = cost > 0.0 and active_mode == &"NONE"
 	_flow_cost_marker.anchor_left = cost / 100.0
 	_flow_cost_marker.anchor_right = cost / 100.0
@@ -1407,10 +1487,6 @@ func update_racecraft_state(snapshot: Dictionary) -> void:
 		return
 	if _activity == &"ACADEMY":
 		_update_academy_racecraft_state(snapshot)
-		return
-	if _flow_denied_feedback_time > 0.0 and not _last_flow_denied_feedback.is_empty():
-		_racecraft_label.text = "RACECRAFT  //  %s" % str(_last_flow_denied_feedback.get(&"text", ""))
-		_racecraft_label.modulate = WARNING
 		return
 	var tokens: PackedStringArray = []
 	var fast_line_cue := format_fast_line_cue(snapshot)
@@ -1492,9 +1568,7 @@ func _update_academy_racecraft_state(snapshot: Dictionary) -> void:
 	var technique := StringName(snapshot.get(&"technique", &"NONE"))
 	var draft := clampf(float(snapshot.get(&"draft_strength", 0.0)), 0.0, 1.0)
 	var roost := clampf(float(snapshot.get(&"roost_pressure", 0.0)), 0.0, 1.0)
-	if focus == &"AIR_FLOW" and _flow_denied_feedback_time > 0.0 and not _last_flow_denied_feedback.is_empty():
-		tokens.append(str(_last_flow_denied_feedback.get(&"text", "")))
-	elif focus == &"FAST_LINE":
+	if focus == &"FAST_LINE":
 		var fast_line_cue := format_fast_line_cue(snapshot)
 		if not fast_line_cue.is_empty():
 			tokens.append(fast_line_cue)
@@ -1534,8 +1608,6 @@ func show_racecraft_event(kind: StringName, payload: Dictionary) -> void:
 		_last_flow_denied_feedback = payload.duplicate(true)
 		_last_flow_denied_feedback[&"text"] = text
 		_flow_denied_feedback_time = FLOW_DENIED_FEEDBACK_SECONDS
-		_racecraft_label.text = "RACECRAFT  //  %s" % text
-		_racecraft_label.modulate = WARNING
 		_update_flow_denied_feedback(0.0)
 		show_race_moment(text, 0, false)
 		return
@@ -1662,7 +1734,10 @@ func show_breakdown(summary: String) -> void:
 func show_camera_view(label: String) -> void:
 	## Camera changes are available in every riding activity, including solo modes
 	## that intentionally suppress competitive race-moment presentation.
-	_message_label.text = "CAMERA  //  %s" % label.to_upper()
+	var text := "CAMERA  //  %s" % label.to_upper()
+	if not MESSAGE_POLICY.accepts(_message_label.text, not _message_label.modulate.is_equal_approx(WARNING), _message_time, text, true):
+		return
+	_message_label.text = text
 	_message_label.modulate = CYAN
 	_message_time = 1.75
 	_pulse_highlight()
@@ -1676,11 +1751,14 @@ func show_preload_toggle_state(active: bool) -> void:
 		if InputRouter.input_mode == InputRouter.INPUT_MODE_TOUCH
 		else InputRouter.get_action_label(InputRouter.PRELOAD, InputRouter.input_mode, 2)
 	)
-	_message_label.text = (
+	var text := (
 		"PRELOAD ARMED  //  TAP %s TO RELEASE" % binding
 		if active
 		else "PRELOAD RELEASED"
 	)
+	if not MESSAGE_POLICY.accepts(_message_label.text, not _message_label.modulate.is_equal_approx(WARNING), _message_time, text, false):
+		return
+	_message_label.text = text
 	_message_label.modulate = AMBER if active else CYAN
 	_message_time = 1.75
 	if active:
@@ -1715,12 +1793,20 @@ func update_race_time(elapsed_usec: int, best_usec: int, checkpoint: int, total:
 func update_field(position: int, total: int, gap_ahead: float, gap_behind: float) -> void:
 	if _activity in [&"FREESTYLE", &"DISCOVERY"]:
 		return
+	position = STANDING_PRESENTER.player_position(_classification, position)
+	if not _classification.is_empty():
+		total = _classification.size()
 	var gap_text := "PACK TIGHT"
 	if position <= 1 and gap_behind >= 0.0:
 		gap_text = "LEAD +%.1fm" % gap_behind
 	elif gap_ahead >= 0.0:
 		gap_text = "NEXT %.1fm" % gap_ahead
 	_field_label.text = "POSITION  P%d / %d  //  %s" % [position, total, gap_text]
+	if _compact_hud:
+		_field_label.text = "P%d/%d  %s  %s" % [position, total, _lap_label.text, gap_text]
+		if _text_scale > 1.25:
+			_field_label.text = "P%d/%d  L%d/%d  %s" % [position, total,
+				int(_session_snapshot.get(&"current_lap", 1)), int(_session_snapshot.get(&"total_laps", 1)), gap_text]
 	_field_label.modulate = CYAN if position <= 1 else CREAM
 
 
@@ -1729,7 +1815,8 @@ func show_race_moment(label: String, _points: int, positive: bool) -> void:
 		return
 	# Routine technique receipts must not erase a rival/damage/Flow warning
 	# before the rider has had time to read it. Line scoring remains independent.
-	if positive and _message_time > 0.0 and _message_label.modulate.is_equal_approx(WARNING):
+	if not MESSAGE_POLICY.accepts(_message_label.text, not _message_label.modulate.is_equal_approx(WARNING),
+		_message_time, label, positive):
 		return
 	_message_label.text = label
 	_message_label.modulate = CYAN if positive else Color("ff806b")
@@ -2248,7 +2335,8 @@ func _make_label(parent: Control, text: String, font_size: int, color: Color) ->
 	label.text = text
 	label.set_meta(&"accessibility_base_font_size", font_size)
 	label.add_theme_font_size_override(&"font_size", maxi(roundi(float(font_size) * _text_scale), 10))
-	label.add_theme_color_override(&"font_color", color)
+	label.add_theme_color_override(&"font_color", Color.WHITE)
+	label.modulate = color
 	label.add_theme_color_override(&"font_outline_color", Color(0.01, 0.01, 0.015, 0.9))
 	label.add_theme_constant_override(&"outline_size", maxi(2, int(font_size * 0.08)))
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2307,7 +2395,7 @@ func _update_control_hints(delta: float) -> void:
 
 func _set_control_hint_opacity(opacity: float) -> void:
 	_control_hint_opacity = clampf(opacity, 0.0, 1.0)
-	var visible := _control_hint_opacity > 0.01
+	var visible := _control_hint_opacity > 0.01 and not _compact_hud
 	_controls_panel.visible = visible
 	_controls_label.visible = visible
 	_controls_panel.modulate = Color(1.0, 1.0, 1.0, _control_hint_opacity)
@@ -2335,6 +2423,11 @@ func _refresh_academy_panel() -> void:
 		coach_text += "\nLIVE  //  %s" % _academy_transmission_coach_text(InputRouter.input_mode)
 	elif StringName(_academy_lesson.get(&"lesson_id", &"")) == &"SURFACE_READING":
 		coach_text += "\nLIVE  //  %s" % _academy_surface_coach_text()
+	elif StringName(_academy_lesson.get(&"lesson_id", &"")) == &"AIR_CONTROL":
+		var flow_binding := _academy_action_label(InputRouter.FLOW_BOOST, InputRouter.input_mode)
+		coach_text = "SCRUB: HOLD %s WHILE RISING (0.25s). FLOW: %s.\n%s" % [
+			_academy_action_label(InputRouter.LEAN_FORWARD, InputRouter.input_mode), flow_binding,
+			FLOW_COACH.instruction(_racecraft_snapshot, _academy_live_metrics, flow_binding)]
 	_academy_coach_label.text = "COACH  //  %s" % coach_text
 	_academy_coach_label.visible = true
 	var objectives := _academy_lesson.get(&"objectives", []) as Array
@@ -3185,13 +3278,13 @@ func _refresh_results_competition() -> void:
 	if not _last_hotseat_result.is_empty():
 		var hotseat_snapshot := _last_hotseat_result.get("snapshot", {}) as Dictionary
 		if str(hotseat_snapshot.get(&"challenge_id", "")) == str(_last_result.get(&"challenge_id", "")):
-			_results_competition.text = _local_duel_results_text(hotseat_snapshot)
+			_results_competition.text = RESULTS_PRESENTER.local_duel_results_text(hotseat_snapshot)
 			_queue_results_layout_refresh()
 			return
 	if not _last_custom_tour_result.is_empty():
 		var custom_tour_snapshot := _last_custom_tour_result.get("snapshot", {}) as Dictionary
 		if StringName(custom_tour_snapshot.get(&"last_result_event_id", &"")) == StringName(_last_result.get(&"event_id", &"")):
-			_results_competition.text = _custom_tour_results_text(custom_tour_snapshot)
+			_results_competition.text = RESULTS_PRESENTER.custom_tour_results_text(custom_tour_snapshot)
 			_queue_results_layout_refresh()
 			return
 	var event_id := StringName(_last_result.get(&"event_id", _activity))
@@ -3289,62 +3382,6 @@ func _refresh_results_footer(next_event_name: String) -> void:
 		_active_action_label(InputRouter.OPEN_GARAGE),
 	]
 	_queue_results_layout_refresh()
-
-
-func _custom_tour_results_text(snapshot: Dictionary) -> String:
-	var standings_value: Variant = snapshot.get(&"standings", [])
-	var standings: Array = standings_value if standings_value is Array else []
-	var rows := PackedStringArray()
-	for raw_entry: Variant in standings.slice(0, mini(standings.size(), 4)):
-		if not raw_entry is Dictionary:
-			continue
-		var entry := raw_entry as Dictionary
-		rows.append("P%d  %s  //  %d PTS  //  %d STARTS" % [
-			int(entry.get(&"championship_position", rows.size() + 1)),
-			str(entry.get(&"display_name", "RIDER")).to_upper(),
-			int(entry.get(&"points", 0)),
-			int(entry.get(&"starts", 0)),
-		])
-	var heading := "CUSTOM TOUR  //  ROUND %d / %d COMPLETE" % [
-		int(snapshot.get(&"completed_rounds", 0)),
-		int(snapshot.get(&"round_count", 0)),
-	]
-	if bool(snapshot.get(&"completed", false)):
-		var champion := snapshot.get(&"champion", {}) as Dictionary
-		var champion_name := str(champion.get(&"display_name", "")).to_upper()
-		heading = (
-			"CUSTOM TOUR COMPLETE  //  %s CHAMPION" % champion_name
-			if not champion_name.is_empty()
-			else "CUSTOM TOUR COMPLETE"
-		)
-	if rows.is_empty():
-		return heading
-	return "%s\n%s" % [heading, "\n".join(rows)]
-
-
-func _local_duel_results_text(snapshot: Dictionary) -> String:
-	var standings_value: Variant = snapshot.get(&"standings", [])
-	var standings: Array = standings_value if standings_value is Array else []
-	var rows := PackedStringArray()
-	for raw_entry: Variant in standings:
-		if not raw_entry is Dictionary:
-			continue
-		var entry := raw_entry as Dictionary
-		var time_usec := int(entry.get(&"time_usec", -1))
-		rows.append(
-			"P%d  %s  //  %s  //  %d / %d RUNS"
-			% [
-				int(entry.get(&"position", rows.size() + 1)),
-				str(entry.get(&"display_name", "RIDER")).to_upper(),
-				_format_usec(int(entry.get(&"effective_time_usec", time_usec))) if time_usec > 0 else "NO TIME",
-				int(entry.get(&"attempts_completed", 0)),
-				int(snapshot.get(&"attempts_per_participant", 1)),
-			]
-		)
-	var heading := "LOCAL DUEL COMPLETE" if bool(snapshot.get(&"completed", false)) else "LOCAL DUEL  //  RIDER HANDOFF"
-	if rows.is_empty():
-		return heading
-	return "%s\n%s" % [heading, "\n".join(rows)]
 
 
 func _academy_results_footer_text(
@@ -3876,6 +3913,7 @@ func _on_activity_started(activity: StringName) -> void:
 
 func _on_activity_prepared(activity: StringName) -> void:
 	_activity = activity
+	_best_label.visible = not _compact_hud or activity in [&"FREESTYLE", &"DISCOVERY"]
 	_clear_flow_denied_feedback()
 	if activity == &"ACADEMY":
 		configure_academy_lesson(RaceEventCatalog.get_active_academy_lesson())
@@ -3895,9 +3933,9 @@ func _on_activity_prepared(activity: StringName) -> void:
 	_countdown_label.add_theme_color_override(&"font_color", AMBER)
 	var is_race_activity := activity not in [&"FREESTYLE", &"DISCOVERY"]
 	_standings_panel.visible = is_race_activity and activity != &"ACADEMY"
-	_phase_label.visible = is_race_activity
-	_lap_label.visible = is_race_activity
-	_flag_label.visible = is_race_activity
+	_phase_label.visible = is_race_activity and not _compact_hud
+	_lap_label.visible = is_race_activity and not _compact_hud
+	_flag_label.visible = is_race_activity and not _compact_hud
 	_integrity_label.visible = false
 	match activity:
 		&"ACADEMY":
