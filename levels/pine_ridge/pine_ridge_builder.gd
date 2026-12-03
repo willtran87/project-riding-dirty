@@ -19,7 +19,7 @@ const ALTERNATE_TRAIL_WIDTH: float = 4.8
 const ALTERNATE_SHOULDER_MARGIN: float = 1.2
 const MAIN_RIBBON_RUNOFF_LENGTH: float = 4.0
 const PINE_SURFACE_ASSET_DIRECTORY := "res://assets/generated/pine_surfaces"
-const PINE_COURSE_DRESSING_SCENE := preload("res://assets/generated/pine_course_dressing.scn")
+const PINE_COURSE_DRESSING_PATH := "res://assets/generated/pine_course_dressing.scn"
 
 var _track_points := PackedVector3Array()
 var _ride_points := PackedVector3Array()
@@ -45,6 +45,8 @@ var _materials: Dictionary[StringName, StandardMaterial3D] = {}
 var _terrain_noise := FastNoiseLite.new()
 var _terrain_query_paths: Array[PackedVector3Array] = []
 var _terrain_surface_profiles: Array[Dictionary] = []
+var _query_visit_stamp := PackedInt32Array()
+var _query_visit_epoch: int = 0
 
 
 func _ready() -> void:
@@ -139,8 +141,10 @@ func _attach_course_dressing() -> void:
 	)
 	var force_live_build := OS.get_environment("RIDING_DIRTY_FORCE_LIVE_DRESSING") == "1"
 	var baked: Node3D = null
-	if not force_live_build:
-		baked = PINE_COURSE_DRESSING_SCENE.instantiate() as Node3D
+	if not force_live_build and ResourceLoader.exists(PINE_COURSE_DRESSING_PATH):
+		var packed := load(PINE_COURSE_DRESSING_PATH) as PackedScene
+		if packed != null:
+			baked = packed.instantiate() as Node3D
 	if (
 		baked != null
 		and int(baked.get_meta(&"dressing_build_signature", -1)) == expected_signature
@@ -246,7 +250,8 @@ func _create_materials() -> void:
 	_materials[&"terrain"] = _material(Color("354635"), 1.0)
 	_materials[&"trail"] = _material(Color("39271e"), 1.0)
 	_materials[&"trail_edge"] = _material(Color("75664f"), 0.98)
-	_materials[&"rut"] = _material(Color("281d18"), 1.0)
+	_materials[&"rut"] = _material(Color("221813"), 0.52)
+	_materials[&"rut"].metallic_specular = 0.68
 	_materials[&"moss"] = _material(Color("40563b"), 0.98)
 	_materials[&"bark"] = _material(Color("443126"), 1.0)
 	_materials[&"pine"] = _material(Color("274a36"), 0.96)
@@ -362,7 +367,9 @@ func _build_environment() -> void:
 	fill.light_energy = 0.16
 	fill.shadow_enabled = false
 	add_child(fill)
-	preload("res://features/environment/district_lighting.gd").apply(environment, sun, fill, &"PINE")
+	var district_lighting := preload("res://features/environment/district_lighting.gd")
+	district_lighting.apply(environment, sun, fill, &"PINE")
+	district_lighting.build_horizon_vista(self, &"PINE")
 
 
 func _build_ground() -> void:
@@ -577,21 +584,40 @@ func _build_forest() -> void:
 	rng.seed = 42017
 	var positions: Array[Vector3] = []
 	var attempts := 0
+	var min_trail_clearance := _track_width * 0.5 + 6.0
+	var min_trail_clearance_sq := min_trail_clearance * min_trail_clearance
+	var trail_grid := _build_trail_distance_grid()
+	var t_starts: PackedVector2Array = trail_grid[&"starts"]
+	var t_deltas: PackedVector2Array = trail_grid[&"deltas"]
+	var t_inv_len_sq: PackedFloat32Array = trail_grid[&"inv_len_sq"]
+	var t_offsets: PackedInt32Array = trail_grid[&"cell_offsets"]
+	var t_segs: PackedInt32Array = trail_grid[&"cell_segments"]
+	var t_min_cx: int = trail_grid[&"min_cx"]
+	var t_min_cy: int = trail_grid[&"min_cy"]
+	var t_cols: int = trail_grid[&"cols"]
+	var t_rows: int = trail_grid[&"rows"]
+	var t_cell_size: float = trail_grid[&"cell_size"]
+	var start_pt := _track_points[0]
 	while positions.size() < 950 and attempts < 11000:
 		attempts += 1
 		var candidate := Vector3(rng.randf_range(-382.0, 382.0), 0.0, rng.randf_range(-332.0, 332.0))
 		# Keep a full chase-camera corridor clear around main and alternate trails.
-		if _distance_to_trail(candidate) < _track_width * 0.5 + 6.0:
+		if _trail_grid_within_distance_sq(
+			Vector2(candidate.x, candidate.z),
+			min_trail_clearance_sq,
+			t_starts, t_deltas, t_inv_len_sq, t_offsets, t_segs,
+			t_min_cx, t_min_cy, t_cols, t_rows, t_cell_size
+		):
 			continue
-		if candidate.distance_to(_track_points[0]) < 16.0:
+		if candidate.distance_to(start_pt) < 16.0:
 			continue
 		candidate.y = _terrain_height_at(candidate.x, candidate.z)
 		positions.append(candidate)
 
 	var trunk_mesh := _create_detailed_pine_trunk_mesh()
 	var canopy_mesh := _create_detailed_pine_canopy_mesh()
-	_add_multimesh_partitioned("ForestTrunks", trunk_mesh, positions, 2.5, false, rng)
-	_add_multimesh_partitioned("ForestCanopies", canopy_mesh, positions, 6.7, true, rng)
+	_add_multimesh_partitioned("ForestTrunks", trunk_mesh, positions, 2.5, false, rng, false, 420.0)
+	_add_multimesh_partitioned("ForestCanopies", canopy_mesh, positions, 6.7, true, rng, true, 540.0)
 
 	for collision_index: int in mini(positions.size(), 80):
 		var tree_position := positions[collision_index * 11 % positions.size()]
@@ -610,6 +636,122 @@ func _build_forest() -> void:
 		body.add_child(collision)
 
 
+func _build_trail_distance_grid() -> Dictionary:
+	var cell_size := 24.0
+	var paths := _terrain_query_paths
+	if paths.is_empty():
+		paths = [_ride_points]
+		paths.append_array(_alternate_ride_trails)
+	var starts := PackedVector2Array()
+	var deltas := PackedVector2Array()
+	var inv_len_sq := PackedFloat32Array()
+	var min_cx := 2147483647
+	var min_cy := 2147483647
+	var max_cx := -2147483648
+	var max_cy := -2147483648
+	for path: PackedVector3Array in paths:
+		for idx: int in path.size() - 1:
+			var p0 := path[idx]
+			var p1 := path[idx + 1]
+			var s := Vector2(p0.x, p0.z)
+			var d := Vector2(p1.x - p0.x, p1.z - p0.z)
+			starts.append(s)
+			deltas.append(d)
+			inv_len_sq.append(1.0 / maxf(d.length_squared(), 0.001))
+			min_cx = mini(min_cx, floori(minf(p0.x, p1.x) / cell_size))
+			min_cy = mini(min_cy, floori(minf(p0.z, p1.z) / cell_size))
+			max_cx = maxi(max_cx, floori(maxf(p0.x, p1.x) / cell_size))
+			max_cy = maxi(max_cy, floori(maxf(p0.z, p1.z) / cell_size))
+	if starts.is_empty():
+		return {
+			&"starts": starts, &"deltas": deltas, &"inv_len_sq": inv_len_sq,
+			&"cell_offsets": PackedInt32Array([0]), &"cell_segments": PackedInt32Array(),
+			&"min_cx": 0, &"min_cy": 0, &"cols": 0, &"rows": 0, &"cell_size": cell_size,
+		}
+	var cols := max_cx - min_cx + 1
+	var rows := max_cy - min_cy + 1
+	var cell_count := cols * rows
+	var counts := PackedInt32Array()
+	counts.resize(cell_count)
+	counts.fill(0)
+	for seg: int in starts.size():
+		var s := starts[seg]
+		var e := s + deltas[seg]
+		var c0x := floori(minf(s.x, e.x) / cell_size) - min_cx
+		var c0y := floori(minf(s.y, e.y) / cell_size) - min_cy
+		var c1x := floori(maxf(s.x, e.x) / cell_size) - min_cx
+		var c1y := floori(maxf(s.y, e.y) / cell_size) - min_cy
+		for cy: int in range(c0y, c1y + 1):
+			var row_off := cy * cols
+			for cx: int in range(c0x, c1x + 1):
+				counts[row_off + cx] += 1
+	var cell_offsets := PackedInt32Array()
+	cell_offsets.resize(cell_count + 1)
+	var running := 0
+	for c_idx: int in cell_count:
+		cell_offsets[c_idx] = running
+		running += counts[c_idx]
+	cell_offsets[cell_count] = running
+	var cell_segments := PackedInt32Array()
+	cell_segments.resize(running)
+	var write_heads := cell_offsets.duplicate()
+	for seg: int in starts.size():
+		var s := starts[seg]
+		var e := s + deltas[seg]
+		var c0x := floori(minf(s.x, e.x) / cell_size) - min_cx
+		var c0y := floori(minf(s.y, e.y) / cell_size) - min_cy
+		var c1x := floori(maxf(s.x, e.x) / cell_size) - min_cx
+		var c1y := floori(maxf(s.y, e.y) / cell_size) - min_cy
+		for cy: int in range(c0y, c1y + 1):
+			var row_off := cy * cols
+			for cx: int in range(c0x, c1x + 1):
+				var c_flat := row_off + cx
+				var dst := write_heads[c_flat]
+				cell_segments[dst] = seg
+				write_heads[c_flat] = dst + 1
+	return {
+		&"starts": starts, &"deltas": deltas, &"inv_len_sq": inv_len_sq,
+		&"cell_offsets": cell_offsets, &"cell_segments": cell_segments,
+		&"min_cx": min_cx, &"min_cy": min_cy, &"cols": cols, &"rows": rows, &"cell_size": cell_size,
+	}
+
+
+func _trail_grid_within_distance_sq(
+	point: Vector2,
+	threshold_sq: float,
+	starts: PackedVector2Array,
+	deltas: PackedVector2Array,
+	inv_len_sq: PackedFloat32Array,
+	cell_offsets: PackedInt32Array,
+	cell_segments: PackedInt32Array,
+	min_cx: int,
+	min_cy: int,
+	cols: int,
+	rows: int,
+	cell_size: float
+) -> bool:
+	if cols <= 0 or rows <= 0:
+		return false
+	var base_cx := floori(point.x / cell_size) - min_cx
+	var base_cy := floori(point.y / cell_size) - min_cy
+	var c0x := maxi(base_cx - 1, 0)
+	var c1x := mini(base_cx + 1, cols - 1)
+	var c0y := maxi(base_cy - 1, 0)
+	var c1y := mini(base_cy + 1, rows - 1)
+	for cy: int in range(c0y, c1y + 1):
+		var row_off := cy * cols
+		for cx: int in range(c0x, c1x + 1):
+			var c_flat := row_off + cx
+			for cur: int in range(cell_offsets[c_flat], cell_offsets[c_flat + 1]):
+				var seg := cell_segments[cur]
+				var s := starts[seg]
+				var d := deltas[seg]
+				var w := clampf((point - s).dot(d) * inv_len_sq[seg], 0.0, 1.0)
+				if point.distance_squared_to(s + d * w) < threshold_sq:
+					return true
+	return false
+
+
 func _create_detailed_pine_trunk_mesh() -> ArrayMesh:
 	var surface_tool := SurfaceTool.new()
 	surface_tool.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -618,12 +760,13 @@ func _create_detailed_pine_trunk_mesh() -> ArrayMesh:
 	trunk.bottom_radius = 0.5
 	trunk.height = 5.0
 	trunk.radial_segments = 8
+	trunk.rings = 1
 	surface_tool.append_from(trunk, 0, Transform3D.IDENTITY)
 	for branch_index: int in 6:
 		var angle := TAU * float(branch_index) / 6.0 + float(branch_index % 2) * 0.34
 		var start := Vector3(0.0, -1.45 + branch_index * 0.48, 0.0)
 		var end := start + Vector3(sin(angle), 0.14, cos(angle)) * (0.85 + float(branch_index % 3) * 0.12)
-		_append_cylinder_between(surface_tool, start, end, 0.065, 6)
+		_append_cylinder_between(surface_tool, start, end, 0.065, 5)
 	var mesh := surface_tool.commit()
 	mesh.surface_set_material(0, _materials[&"bark"])
 	return mesh
@@ -642,7 +785,8 @@ func _create_detailed_pine_canopy_mesh() -> ArrayMesh:
 		canopy.top_radius = 0.08
 		canopy.bottom_radius = float(tier[&"bottom"])
 		canopy.height = float(tier[&"height"])
-		canopy.radial_segments = 9
+		canopy.radial_segments = 8
+		canopy.rings = 1
 		surface_tool.append_from(canopy, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, float(tier[&"y"]), 0.0)))
 	var mesh := surface_tool.commit()
 	mesh.surface_set_material(0, _materials[&"pine"])
@@ -658,6 +802,7 @@ func _append_cylinder_between(surface_tool: SurfaceTool, start: Vector3, end: Ve
 	cylinder.bottom_radius = radius
 	cylinder.height = direction.length()
 	cylinder.radial_segments = segments
+	cylinder.rings = 1
 	var basis := Basis(Quaternion(Vector3.UP, direction.normalized()))
 	surface_tool.append_from(cylinder, 0, Transform3D(basis, (start + end) * 0.5))
 
@@ -740,17 +885,33 @@ func _add_multimesh_partitioned(
 	positions: Array[Vector3],
 	height: float,
 	vary_color: bool,
-	rng: RandomNumberGenerator
+	rng: RandomNumberGenerator,
+	casts_shadow: bool = true,
+	vis_range_end: float = 0.0
 ) -> void:
-	var buckets: Array[Array] = [[], [], [], []]
+	const GRID_DIVS := 4
+	var buckets: Array[Array] = []
+	buckets.resize(GRID_DIVS * GRID_DIVS)
+	for idx: int in buckets.size():
+		buckets[idx] = []
 	for position: Vector3 in positions:
-		var bucket_index := (1 if position.x >= 0.0 else 0) + (2 if position.z >= 0.0 else 0)
-		buckets[bucket_index].append(position)
+		var gx := clampi(int(floor((position.x + 400.0) / 200.0)), 0, GRID_DIVS - 1)
+		var gz := clampi(int(floor((position.z + 350.0) / 175.0)), 0, GRID_DIVS - 1)
+		buckets[gz * GRID_DIVS + gx].append(position)
 	for bucket_index: int in buckets.size():
 		var bucket_positions: Array[Vector3] = []
 		bucket_positions.assign(buckets[bucket_index])
 		if not bucket_positions.is_empty():
-			_add_multimesh("%s_%d" % [node_name, bucket_index], mesh, bucket_positions, height, vary_color, rng)
+			_add_multimesh(
+				"%s_%d" % [node_name, bucket_index],
+				mesh,
+				bucket_positions,
+				height,
+				vary_color,
+				rng,
+				casts_shadow,
+				vis_range_end
+			)
 
 
 func _add_multimesh(
@@ -759,7 +920,9 @@ func _add_multimesh(
 	positions: Array[Vector3],
 	height: float,
 	vary_color: bool,
-	rng: RandomNumberGenerator
+	rng: RandomNumberGenerator,
+	casts_shadow: bool = true,
+	vis_range_end: float = 0.0
 ) -> void:
 	var bucket_center := Vector3.ZERO
 	for position: Vector3 in positions:
@@ -780,6 +943,14 @@ func _add_multimesh(
 	instance.name = node_name
 	instance.multimesh = multimesh
 	instance.position = bucket_center
+	instance.cast_shadow = (
+		GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		if casts_shadow
+		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	)
+	if vis_range_end > 0.0:
+		instance.visibility_range_end = vis_range_end
+		instance.visibility_range_end_margin = 30.0
 	add_child(instance)
 
 
@@ -1150,22 +1321,74 @@ func _make_terrain_surface_profile(centerline: PackedVector3Array, width: float,
 	var maximum_frame_span := 0.0
 	var minimum_xz := Vector2(INF, INF)
 	var maximum_xz := Vector2(-INF, -INF)
-	if not frames.is_empty():
+	var frame_count := frames.size()
+	var frame_pos_xz := PackedVector2Array()
+	var frame_pos_y := PackedFloat32Array()
+	var frame_right_3d := PackedVector3Array()
+	var frame_flat_right := PackedVector2Array()
+	var frame_inv_right_len_sq := PackedFloat32Array()
+	var frame_distances := PackedFloat32Array()
+	var frame_seg_deltas := PackedVector2Array()
+	var frame_seg_inv_len_sq := PackedFloat32Array()
+	var col_surface_heights := PackedFloat32Array()
+	var inv_offset_spans := PackedFloat32Array()
+	inv_offset_spans.resize(offsets.size() - 1)
+	for col_idx: int in offsets.size() - 1:
+		inv_offset_spans[col_idx] = 1.0 / maxf(offsets[col_idx + 1] - offsets[col_idx], 0.00001)
+	var berm_inner := half_width * 0.64
+	var unit_edge_ratios := PackedFloat32Array()
+	unit_edge_ratios.resize(offsets.size())
+	for col_idx: int in offsets.size():
+		unit_edge_ratios[col_idx] = smoothstep(berm_inner, half_width, absf(offsets[col_idx]))
+	if frame_count > 0:
+		frame_pos_xz.resize(frame_count)
+		frame_pos_y.resize(frame_count)
+		frame_right_3d.resize(frame_count)
+		frame_flat_right.resize(frame_count)
+		frame_inv_right_len_sq.resize(frame_count)
+		frame_distances.resize(frame_count)
+		col_surface_heights.resize(frame_count * offsets.size())
+		for idx: int in frame_count:
+			var f: Dictionary = frames[idx]
+			var pos: Vector3 = f[&"position"]
+			var r3: Vector3 = f[&"right"]
+			var u3: Vector3 = f[&"up"]
+			var curv: float = f[&"curvature"]
+			var bh: float = f[&"berm_height"]
+			var fr := Vector2(r3.x, r3.z)
+			frame_pos_xz[idx] = Vector2(pos.x, pos.z)
+			frame_pos_y[idx] = pos.y
+			frame_right_3d[idx] = r3
+			frame_flat_right[idx] = fr
+			frame_inv_right_len_sq[idx] = 1.0 / maxf(fr.length_squared(), 0.001)
+			frame_distances[idx] = float(f[&"distance"])
+			var base_col := idx * offsets.size()
+			for col_idx: int in offsets.size():
+				var off := offsets[col_idx]
+				var is_outside := (off > 0.0 and curv > 0.0) or (off < 0.0 and curv < 0.0)
+				var local_h := heights[col_idx] + (bh * unit_edge_ratios[col_idx] if is_outside else 0.0)
+				col_surface_heights[base_col + col_idx] = pos.y + r3.y * off + u3.y * local_h
+		if frame_count >= 2:
+			frame_seg_deltas.resize(frame_count - 1)
+			frame_seg_inv_len_sq.resize(frame_count - 1)
+			for idx: int in frame_count - 1:
+				var d := frame_pos_xz[idx + 1] - frame_pos_xz[idx]
+				frame_seg_deltas[idx] = d
+				frame_seg_inv_len_sq[idx] = 1.0 / maxf(d.length_squared(), 0.001)
 		query_indices.append(0)
-		var last_query_distance: float = frames[0][&"distance"]
-		var first_position: Vector3 = frames[0][&"position"]
-		minimum_xz = Vector2(first_position.x, first_position.z)
+		var last_query_distance := frame_distances[0]
+		minimum_xz = frame_pos_xz[0]
 		maximum_xz = minimum_xz
-		for index: int in range(1, frames.size()):
-			var frame_distance: float = frames[index][&"distance"]
-			var previous_position: Vector3 = frames[index - 1][&"position"]
-			var frame_position: Vector3 = frames[index][&"position"]
-			minimum_xz.x = minf(minimum_xz.x, frame_position.x)
-			minimum_xz.y = minf(minimum_xz.y, frame_position.z)
-			maximum_xz.x = maxf(maximum_xz.x, frame_position.x)
-			maximum_xz.y = maxf(maximum_xz.y, frame_position.z)
-			maximum_frame_span = maxf(maximum_frame_span, Vector2(previous_position.x, previous_position.z).distance_to(Vector2(frame_position.x, frame_position.z)))
-			if frame_distance - last_query_distance >= TERRAIN_PROFILE_QUERY_SPACING or index == frames.size() - 1:
+		for index: int in range(1, frame_count):
+			var frame_distance := frame_distances[index]
+			var prev_xz := frame_pos_xz[index - 1]
+			var curr_xz := frame_pos_xz[index]
+			minimum_xz.x = minf(minimum_xz.x, curr_xz.x)
+			minimum_xz.y = minf(minimum_xz.y, curr_xz.y)
+			maximum_xz.x = maxf(maximum_xz.x, curr_xz.x)
+			maximum_xz.y = maxf(maximum_xz.y, curr_xz.y)
+			maximum_frame_span = maxf(maximum_frame_span, prev_xz.distance_to(curr_xz))
+			if frame_distance - last_query_distance >= TERRAIN_PROFILE_QUERY_SPACING or index == frame_count - 1:
 				query_indices.append(index)
 				last_query_distance = frame_distance
 	var query_spatial_index := _build_terrain_profile_query_index(frames, query_indices)
@@ -1181,17 +1404,20 @@ func _make_terrain_surface_profile(centerline: PackedVector3Array, width: float,
 		&"offsets": offsets,
 		&"heights": heights,
 		&"maximum_frame_span": resolved_frame_span,
-		# These radii are invariant for the profile. Terrain generation calls the
-		# context query thousands of times, so avoid rebuilding them in that loop.
 		&"terrain_influence_radius": influence_radius,
 		&"clearance_bounds_radius_squared": clearance_bounds_radius * clearance_bounds_radius,
-		# Exact centerline bounds let terrain queries reject a profile only when
-		# the distance to this rectangle already proves it cannot be the nearest
-		# route or influence the ribbon-clearance ceiling. This is especially
-		# valuable for Pine's two short alternate trails: most landscape and
-		# dressing samples no longer linearly scan both alternates.
 		&"minimum_xz": minimum_xz,
 		&"maximum_xz": maximum_xz,
+		&"frame_pos_xz": frame_pos_xz,
+		&"frame_pos_y": frame_pos_y,
+		&"frame_right_3d": frame_right_3d,
+		&"frame_flat_right": frame_flat_right,
+		&"frame_inv_right_len_sq": frame_inv_right_len_sq,
+		&"frame_distances": frame_distances,
+		&"frame_seg_deltas": frame_seg_deltas,
+		&"frame_seg_inv_len_sq": frame_seg_inv_len_sq,
+		&"col_surface_heights": col_surface_heights,
+		&"inv_offset_spans": inv_offset_spans,
 	}
 
 
@@ -1199,43 +1425,100 @@ func _build_terrain_profile_query_index(
 	frames: Array[Dictionary],
 	query_indices: PackedInt32Array
 ) -> Dictionary:
-	var buckets: Dictionary = {}
+	var starts := PackedVector2Array()
+	var deltas := PackedVector2Array()
+	var inv_len_sq := PackedFloat32Array()
 	if frames.size() < 2 or query_indices.size() < 2:
 		return {
-			&"buckets": buckets,
+			&"starts": starts,
+			&"deltas": deltas,
+			&"inv_len_sq": inv_len_sq,
 			&"cell_size": TERRAIN_PROFILE_INDEX_CELL_SIZE,
-			&"minimum_cell": Vector2i.ZERO,
-			&"maximum_cell": Vector2i.ZERO,
 		}
-	var minimum_cell := Vector2i(2147483647, 2147483647)
-	var maximum_cell := Vector2i(-2147483648, -2147483648)
-	for query_segment: int in query_indices.size() - 1:
+	var seg_count := query_indices.size() - 1
+	starts.resize(seg_count)
+	deltas.resize(seg_count)
+	inv_len_sq.resize(seg_count)
+	var min_cx := 2147483647
+	var min_cy := 2147483647
+	var max_cx := -2147483648
+	var max_cy := -2147483648
+	for query_segment: int in seg_count:
 		var start_position: Vector3 = frames[query_indices[query_segment]][&"position"]
 		var end_position: Vector3 = frames[query_indices[query_segment + 1]][&"position"]
-		var segment_minimum := Vector2i(
-			floori(minf(start_position.x, end_position.x) / TERRAIN_PROFILE_INDEX_CELL_SIZE),
-			floori(minf(start_position.z, end_position.z) / TERRAIN_PROFILE_INDEX_CELL_SIZE)
-		)
-		var segment_maximum := Vector2i(
-			floori(maxf(start_position.x, end_position.x) / TERRAIN_PROFILE_INDEX_CELL_SIZE),
-			floori(maxf(start_position.z, end_position.z) / TERRAIN_PROFILE_INDEX_CELL_SIZE)
-		)
-		minimum_cell.x = mini(minimum_cell.x, segment_minimum.x)
-		minimum_cell.y = mini(minimum_cell.y, segment_minimum.y)
-		maximum_cell.x = maxi(maximum_cell.x, segment_maximum.x)
-		maximum_cell.y = maxi(maximum_cell.y, segment_maximum.y)
-		for cell_x: int in range(segment_minimum.x, segment_maximum.x + 1):
-			for cell_y: int in range(segment_minimum.y, segment_maximum.y + 1):
-				var cell := Vector2i(cell_x, cell_y)
-				if not buckets.has(cell):
-					buckets[cell] = []
-				var bucket: Array = buckets[cell]
-				bucket.append(query_segment)
+		var s := Vector2(start_position.x, start_position.z)
+		var d := Vector2(end_position.x, end_position.z) - s
+		starts[query_segment] = s
+		deltas[query_segment] = d
+		inv_len_sq[query_segment] = 1.0 / maxf(d.length_squared(), 0.001)
+		min_cx = mini(min_cx, floori(minf(start_position.x, end_position.x) / TERRAIN_PROFILE_INDEX_CELL_SIZE))
+		min_cy = mini(min_cy, floori(minf(start_position.z, end_position.z) / TERRAIN_PROFILE_INDEX_CELL_SIZE))
+		max_cx = maxi(max_cx, floori(maxf(start_position.x, end_position.x) / TERRAIN_PROFILE_INDEX_CELL_SIZE))
+		max_cy = maxi(max_cy, floori(maxf(start_position.z, end_position.z) / TERRAIN_PROFILE_INDEX_CELL_SIZE))
+	if _query_visit_stamp.size() < seg_count:
+		_query_visit_stamp.resize(seg_count)
+		_query_visit_stamp.fill(0)
+		_query_visit_epoch = 0
+	if query_indices.size() <= TERRAIN_PROFILE_LINEAR_SCAN_MAX_INDICES:
+		return {
+			&"starts": starts,
+			&"deltas": deltas,
+			&"inv_len_sq": inv_len_sq,
+			&"cell_size": TERRAIN_PROFILE_INDEX_CELL_SIZE,
+		}
+	var grid_cols := max_cx - min_cx + 1
+	var grid_rows := max_cy - min_cy + 1
+	var cell_count := grid_cols * grid_rows
+	var counts := PackedInt32Array()
+	counts.resize(cell_count)
+	counts.fill(0)
+	for seg: int in seg_count:
+		var s := starts[seg]
+		var e := s + deltas[seg]
+		var c0x := floori(minf(s.x, e.x) / TERRAIN_PROFILE_INDEX_CELL_SIZE) - min_cx
+		var c0y := floori(minf(s.y, e.y) / TERRAIN_PROFILE_INDEX_CELL_SIZE) - min_cy
+		var c1x := floori(maxf(s.x, e.x) / TERRAIN_PROFILE_INDEX_CELL_SIZE) - min_cx
+		var c1y := floori(maxf(s.y, e.y) / TERRAIN_PROFILE_INDEX_CELL_SIZE) - min_cy
+		for cy: int in range(c0y, c1y + 1):
+			var row_off := cy * grid_cols
+			for cx: int in range(c0x, c1x + 1):
+				counts[row_off + cx] += 1
+	var cell_offsets := PackedInt32Array()
+	cell_offsets.resize(cell_count + 1)
+	var running := 0
+	for c_idx: int in cell_count:
+		cell_offsets[c_idx] = running
+		running += counts[c_idx]
+	cell_offsets[cell_count] = running
+	var cell_segments := PackedInt32Array()
+	cell_segments.resize(running)
+	var write_heads := cell_offsets.duplicate()
+	for seg: int in seg_count:
+		var s := starts[seg]
+		var e := s + deltas[seg]
+		var c0x := floori(minf(s.x, e.x) / TERRAIN_PROFILE_INDEX_CELL_SIZE) - min_cx
+		var c0y := floori(minf(s.y, e.y) / TERRAIN_PROFILE_INDEX_CELL_SIZE) - min_cy
+		var c1x := floori(maxf(s.x, e.x) / TERRAIN_PROFILE_INDEX_CELL_SIZE) - min_cx
+		var c1y := floori(maxf(s.y, e.y) / TERRAIN_PROFILE_INDEX_CELL_SIZE) - min_cy
+		for cy: int in range(c0y, c1y + 1):
+			var row_off := cy * grid_cols
+			for cx: int in range(c0x, c1x + 1):
+				var cell_flat := row_off + cx
+				var dst := write_heads[cell_flat]
+				cell_segments[dst] = seg
+				write_heads[cell_flat] = dst + 1
 	return {
-		&"buckets": buckets,
+		&"starts": starts,
+		&"deltas": deltas,
+		&"inv_len_sq": inv_len_sq,
 		&"cell_size": TERRAIN_PROFILE_INDEX_CELL_SIZE,
-		&"minimum_cell": minimum_cell,
-		&"maximum_cell": maximum_cell,
+		&"grid_min_x": min_cx,
+		&"grid_min_y": min_cy,
+		&"grid_max_x": max_cx,
+		&"grid_max_y": max_cy,
+		&"grid_cols": grid_cols,
+		&"cell_offsets": cell_offsets,
+		&"cell_segments": cell_segments,
 	}
 
 
@@ -1287,8 +1570,60 @@ func _distance_squared_to_profile_bounds(point: Vector2, profile: Dictionary) ->
 
 
 func _nearest_terrain_profile_sample(profile: Dictionary, point: Vector2) -> Dictionary:
-	var frames: Array[Dictionary] = profile[&"frames"]
 	var query_indices: PackedInt32Array = profile[&"query_indices"]
+	var frame_pos_xz: PackedVector2Array = profile.get(&"frame_pos_xz", PackedVector2Array())
+	if frame_pos_xz.size() >= 2 and query_indices.size() >= 2:
+		var best_query_segment := _nearest_terrain_query_segment(profile, point)
+		var q_start := maxi(best_query_segment - 1, 0)
+		var q_end := mini(best_query_segment + 2, query_indices.size() - 1)
+		var f_start := maxi(query_indices[q_start] - 2, 0)
+		var f_end := mini(query_indices[q_end] + 2, frame_pos_xz.size() - 1)
+		var frame_seg_deltas: PackedVector2Array = profile[&"frame_seg_deltas"]
+		var frame_seg_inv_len_sq: PackedFloat32Array = profile[&"frame_seg_inv_len_sq"]
+		var best_seg := f_start
+		var best_w := 0.0
+		var best_d2 := INF
+		for f_idx: int in range(f_start, f_end):
+			var s := frame_pos_xz[f_idx]
+			var seg := frame_seg_deltas[f_idx]
+			var w := clampf((point - s).dot(seg) * frame_seg_inv_len_sq[f_idx], 0.0, 1.0)
+			var d2 := point.distance_squared_to(s + seg * w)
+			if d2 < best_d2:
+				best_d2 = d2
+				best_seg = f_idx
+				best_w = w
+		var dist := sqrt(best_d2)
+		var center_xz := frame_pos_xz[best_seg].lerp(frame_pos_xz[best_seg + 1], best_w)
+		var frame_pos_y: PackedFloat32Array = profile[&"frame_pos_y"]
+		var center_y := lerpf(frame_pos_y[best_seg], frame_pos_y[best_seg + 1], best_w)
+		var frame_right_3d: PackedVector3Array = profile[&"frame_right_3d"]
+		var right := frame_right_3d[best_seg].lerp(frame_right_3d[best_seg + 1], best_w).normalized()
+		var flat_right := Vector2(right.x, right.z)
+		var signed_offset := (point - center_xz).dot(flat_right) / maxf(flat_right.length_squared(), 0.001)
+		var outer_half_width: float = profile[&"outer_half_width"]
+		var clamped_offset := clampf(signed_offset, -outer_half_width, outer_half_width)
+		var col_heights: PackedFloat32Array = profile[&"col_surface_heights"]
+		var offsets: PackedFloat32Array = profile[&"offsets"]
+		var inv_spans: PackedFloat32Array = profile[&"inv_offset_spans"]
+		var col_count := offsets.size()
+		var surf_h := lerpf(
+			_fast_col_surface_height(col_heights, best_seg * col_count, clamped_offset, offsets, inv_spans),
+			_fast_col_surface_height(col_heights, (best_seg + 1) * col_count, clamped_offset, offsets, inv_spans),
+			best_w
+		)
+		var frame_distances: PackedFloat32Array = profile[&"frame_distances"]
+		return {
+			&"distance": dist,
+			&"distance_squared": best_d2,
+			&"edge_distance": maxf(dist - outer_half_width, 0.0),
+			&"center_height": center_y,
+			&"surface_height": surf_h,
+			&"signed_offset": signed_offset,
+			&"segment_index": best_seg,
+			&"segment_weight": best_w,
+			&"arc_distance": lerpf(frame_distances[best_seg], frame_distances[best_seg + 1], best_w),
+		}
+	var frames: Array[Dictionary] = profile[&"frames"]
 	if frames.size() < 2 or query_indices.size() < 2:
 		return {}
 	var best_query_segment := _nearest_terrain_query_segment(profile, point)
@@ -1344,79 +1679,177 @@ func _nearest_terrain_profile_sample(profile: Dictionary, point: Vector2) -> Dic
 	}
 
 
+func _fast_col_surface_height(
+	col_heights: PackedFloat32Array,
+	base_idx: int,
+	offset: float,
+	offsets: PackedFloat32Array,
+	inv_spans: PackedFloat32Array
+) -> float:
+	var last := offsets.size() - 1
+	if offset <= offsets[0]:
+		return col_heights[base_idx]
+	if offset >= offsets[last]:
+		return col_heights[base_idx + last]
+	var start_col := 0
+	var end_col := last
+	if last == 10:
+		if offset > 0.0:
+			start_col = 5
+		else:
+			end_col = 5
+	for idx: int in range(start_col, end_col):
+		if offset <= offsets[idx + 1]:
+			var w := (offset - offsets[idx]) * inv_spans[idx]
+			var h0 := col_heights[base_idx + idx]
+			return h0 + (col_heights[base_idx + idx + 1] - h0) * w
+	return col_heights[base_idx + last]
+
+
 func _nearest_terrain_query_segment(profile: Dictionary, point: Vector2) -> int:
-	var frames: Array[Dictionary] = profile[&"frames"]
-	var query_indices: PackedInt32Array = profile[&"query_indices"]
-	# Tiny optional trails are cheaper to scan directly, especially when the
-	# terrain sample is far outside their compact index bounds.
-	if query_indices.size() <= TERRAIN_PROFILE_LINEAR_SCAN_MAX_INDICES:
-		return _nearest_terrain_query_segment_linear(frames, query_indices, point)
 	var spatial_index: Dictionary = profile.get(&"query_spatial_index", {})
-	var buckets: Dictionary = spatial_index.get(&"buckets", {})
-	if buckets.is_empty():
+	var starts: PackedVector2Array = spatial_index.get(&"starts", PackedVector2Array())
+	var deltas: PackedVector2Array = spatial_index.get(&"deltas", PackedVector2Array())
+	var inv_len_sq: PackedFloat32Array = spatial_index.get(&"inv_len_sq", PackedFloat32Array())
+	if starts.is_empty():
+		var frames: Array[Dictionary] = profile[&"frames"]
+		var query_indices: PackedInt32Array = profile[&"query_indices"]
 		return _nearest_terrain_query_segment_linear(frames, query_indices, point)
+	if not spatial_index.has(&"cell_offsets"):
+		var best_lin := 0
+		var best_lin_d2 := INF
+		for seg: int in starts.size():
+			var s := starts[seg]
+			var d := deltas[seg]
+			var w := clampf((point - s).dot(d) * inv_len_sq[seg], 0.0, 1.0)
+			var d2 := point.distance_squared_to(s + d * w)
+			if d2 < best_lin_d2:
+				best_lin_d2 = d2
+				best_lin = seg
+		return best_lin
 
 	var cell_size := float(spatial_index.get(&"cell_size", TERRAIN_PROFILE_INDEX_CELL_SIZE))
-	var point_cell := Vector2i(floori(point.x / cell_size), floori(point.y / cell_size))
-	var minimum_cell: Vector2i = spatial_index.get(&"minimum_cell", point_cell)
-	var maximum_cell: Vector2i = spatial_index.get(&"maximum_cell", point_cell)
-	var maximum_radius := maxi(
-		maxi(absi(point_cell.x - minimum_cell.x), absi(point_cell.x - maximum_cell.x)),
-		maxi(absi(point_cell.y - minimum_cell.y), absi(point_cell.y - maximum_cell.y))
+	var cell_offsets: PackedInt32Array = spatial_index[&"cell_offsets"]
+	var cell_segments: PackedInt32Array = spatial_index[&"cell_segments"]
+	var min_cx: int = spatial_index[&"grid_min_x"]
+	var min_cy: int = spatial_index[&"grid_min_y"]
+	var max_cx: int = spatial_index[&"grid_max_x"]
+	var max_cy: int = spatial_index[&"grid_max_y"]
+	var grid_cols: int = spatial_index[&"grid_cols"]
+	var px := floori(point.x / cell_size)
+	var py := floori(point.y / cell_size)
+	var max_radius := maxi(
+		maxi(absi(px - min_cx), absi(px - max_cx)),
+		maxi(absi(py - min_cy), absi(py - max_cy))
 	)
-	var visited_segments: Dictionary = {}
-	var best_query_segment := 0
-	var best_distance_squared := INF
-	for radius: int in range(maximum_radius + 1):
-		var ring_minimum := point_cell - Vector2i(radius, radius)
-		var ring_maximum := point_cell + Vector2i(radius, radius)
-		for cell_x: int in range(ring_minimum.x, ring_maximum.x + 1):
-			for cell_y: int in range(ring_minimum.y, ring_maximum.y + 1):
-				if (
-					radius > 0
-					and cell_x > ring_minimum.x
-					and cell_x < ring_maximum.x
-					and cell_y > ring_minimum.y
-					and cell_y < ring_maximum.y
-				):
-					continue
-				var cell := Vector2i(cell_x, cell_y)
-				if not buckets.has(cell):
-					continue
-				var segment_indices: Array = buckets[cell]
-				for raw_query_segment: Variant in segment_indices:
-					var query_segment := int(raw_query_segment)
-					if visited_segments.has(query_segment):
-						continue
-					visited_segments[query_segment] = true
-					var distance_squared := _terrain_query_segment_distance_squared(
-						frames, query_indices, query_segment, point
-					)
-					if (
-						distance_squared < best_distance_squared
-						or (
-							distance_squared == best_distance_squared
-							and query_segment < best_query_segment
-						)
-					):
-						best_distance_squared = distance_squared
-						best_query_segment = query_segment
-
-		if best_distance_squared < INF:
-			# Every unvisited segment lies outside this cell square because each
-			# segment was indexed into every cell touched by its 2D bounding box.
-			# A strict bound preserves the original earliest-segment tie behavior.
-			var left := float(ring_minimum.x) * cell_size
-			var right := float(ring_maximum.x + 1) * cell_size
-			var bottom := float(ring_minimum.y) * cell_size
-			var top := float(ring_maximum.y + 1) * cell_size
+	if _query_visit_stamp.size() < starts.size():
+		_query_visit_stamp.resize(starts.size())
+		_query_visit_stamp.fill(0)
+		_query_visit_epoch = 0
+	_query_visit_epoch += 1
+	var epoch := _query_visit_epoch
+	var best_seg := 0
+	var best_d2 := INF
+	for radius: int in range(max_radius + 1):
+		if radius == 0:
+			if px >= min_cx and px <= max_cx and py >= min_cy and py <= max_cy:
+				var c_flat := (py - min_cy) * grid_cols + (px - min_cx)
+				for cur: int in range(cell_offsets[c_flat], cell_offsets[c_flat + 1]):
+					var seg := cell_segments[cur]
+					_query_visit_stamp[seg] = epoch
+					var s := starts[seg]
+					var d := deltas[seg]
+					var w := clampf((point - s).dot(d) * inv_len_sq[seg], 0.0, 1.0)
+					var d2 := point.distance_squared_to(s + d * w)
+					if d2 < best_d2 or (d2 == best_d2 and seg < best_seg):
+						best_d2 = d2
+						best_seg = seg
+		else:
+			var rx0 := px - radius
+			var rx1 := px + radius
+			var ry0 := py - radius
+			var ry1 := py + radius
+			var cx_start := maxi(rx0, min_cx)
+			var cx_end := mini(rx1, max_cx)
+			if ry0 >= min_cy and ry0 <= max_cy:
+				var row_base := (ry0 - min_cy) * grid_cols - min_cx
+				for cx: int in range(cx_start, cx_end + 1):
+					var c_flat := row_base + cx
+					for cur: int in range(cell_offsets[c_flat], cell_offsets[c_flat + 1]):
+						var seg := cell_segments[cur]
+						if _query_visit_stamp[seg] == epoch:
+							continue
+						_query_visit_stamp[seg] = epoch
+						var s := starts[seg]
+						var d := deltas[seg]
+						var w := clampf((point - s).dot(d) * inv_len_sq[seg], 0.0, 1.0)
+						var d2 := point.distance_squared_to(s + d * w)
+						if d2 < best_d2 or (d2 == best_d2 and seg < best_seg):
+							best_d2 = d2
+							best_seg = seg
+			if ry1 >= min_cy and ry1 <= max_cy:
+				var row_base := (ry1 - min_cy) * grid_cols - min_cx
+				for cx: int in range(cx_start, cx_end + 1):
+					var c_flat := row_base + cx
+					for cur: int in range(cell_offsets[c_flat], cell_offsets[c_flat + 1]):
+						var seg := cell_segments[cur]
+						if _query_visit_stamp[seg] == epoch:
+							continue
+						_query_visit_stamp[seg] = epoch
+						var s := starts[seg]
+						var d := deltas[seg]
+						var w := clampf((point - s).dot(d) * inv_len_sq[seg], 0.0, 1.0)
+						var d2 := point.distance_squared_to(s + d * w)
+						if d2 < best_d2 or (d2 == best_d2 and seg < best_seg):
+							best_d2 = d2
+							best_seg = seg
+			var cy_start := maxi(ry0 + 1, min_cy)
+			var cy_end := mini(ry1 - 1, max_cy)
+			var check_left := rx0 >= min_cx and rx0 <= max_cx
+			var check_right := rx1 >= min_cx and rx1 <= max_cx
+			if check_left or check_right:
+				for cy: int in range(cy_start, cy_end + 1):
+					var row_base := (cy - min_cy) * grid_cols - min_cx
+					if check_left:
+						var c_flat := row_base + rx0
+						for cur: int in range(cell_offsets[c_flat], cell_offsets[c_flat + 1]):
+							var seg := cell_segments[cur]
+							if _query_visit_stamp[seg] == epoch:
+								continue
+							_query_visit_stamp[seg] = epoch
+							var s := starts[seg]
+							var d := deltas[seg]
+							var w := clampf((point - s).dot(d) * inv_len_sq[seg], 0.0, 1.0)
+							var d2 := point.distance_squared_to(s + d * w)
+							if d2 < best_d2 or (d2 == best_d2 and seg < best_seg):
+								best_d2 = d2
+								best_seg = seg
+					if check_right:
+						var c_flat := row_base + rx1
+						for cur: int in range(cell_offsets[c_flat], cell_offsets[c_flat + 1]):
+							var seg := cell_segments[cur]
+							if _query_visit_stamp[seg] == epoch:
+								continue
+							_query_visit_stamp[seg] = epoch
+							var s := starts[seg]
+							var d := deltas[seg]
+							var w := clampf((point - s).dot(d) * inv_len_sq[seg], 0.0, 1.0)
+							var d2 := point.distance_squared_to(s + d * w)
+							if d2 < best_d2 or (d2 == best_d2 and seg < best_seg):
+								best_d2 = d2
+								best_seg = seg
+		if best_d2 < INF:
+			var left := float(px - radius) * cell_size
+			var right := float(px + radius + 1) * cell_size
+			var bottom := float(py - radius) * cell_size
+			var top := float(py + radius + 1) * cell_size
 			var distance_to_unvisited := minf(
 				minf(point.x - left, right - point.x),
 				minf(point.y - bottom, top - point.y)
 			)
-			if best_distance_squared < distance_to_unvisited * distance_to_unvisited:
-				return best_query_segment
-	return best_query_segment
+			if best_d2 < distance_to_unvisited * distance_to_unvisited:
+				return best_seg
+	return best_seg
 
 
 func _nearest_terrain_query_segment_linear(
@@ -1455,6 +1888,52 @@ func _terrain_query_segment_distance_squared(
 
 
 func _terrain_profile_clearance_ceiling(profile: Dictionary, sample: Dictionary, point: Vector2, influence_radius: float) -> float:
+	var frame_distances: PackedFloat32Array = profile.get(&"frame_distances", PackedFloat32Array())
+	if not frame_distances.is_empty():
+		var frame_count := frame_distances.size()
+		var outer_half_width: float = profile[&"outer_half_width"]
+		var arc_distance: float = sample[&"arc_distance"]
+		var scan_distance := influence_radius + outer_half_width + TERRAIN_PROFILE_QUERY_SPACING
+		var start_index: int = sample[&"segment_index"]
+		var end_index := mini(start_index + 1, frame_count - 1)
+		while start_index > 0 and arc_distance - frame_distances[start_index - 1] <= scan_distance:
+			start_index -= 1
+		while end_index < frame_count - 1 and frame_distances[end_index + 1] - arc_distance <= scan_distance:
+			end_index += 1
+		var frame_pos_xz: PackedVector2Array = profile[&"frame_pos_xz"]
+		var frame_flat_right: PackedVector2Array = profile[&"frame_flat_right"]
+		var frame_inv_right_len_sq: PackedFloat32Array = profile[&"frame_inv_right_len_sq"]
+		var col_heights: PackedFloat32Array = profile[&"col_surface_heights"]
+		var offsets: PackedFloat32Array = profile[&"offsets"]
+		var inv_spans: PackedFloat32Array = profile[&"inv_offset_spans"]
+		var col_count := offsets.size()
+		var minimum_height := INF
+		var influence_squared := influence_radius * influence_radius
+		for frame_index: int in range(start_index, end_index + 1):
+			var flat_right := frame_flat_right[frame_index]
+			var inv_r_len_sq := frame_inv_right_len_sq[frame_index]
+			var relative := point - frame_pos_xz[frame_index]
+			var signed_offset := relative.dot(flat_right) * inv_r_len_sq
+			var residual := relative - flat_right * signed_offset
+			var residual_squared := residual.length_squared()
+			if residual_squared > influence_squared:
+				continue
+			var lateral_reach := sqrt(maxf(influence_squared - residual_squared, 0.0) * inv_r_len_sq)
+			var minimum_offset := maxf(-outer_half_width, signed_offset - lateral_reach)
+			var maximum_offset := minf(outer_half_width, signed_offset + lateral_reach)
+			if minimum_offset > maximum_offset:
+				continue
+			var base_col := frame_index * col_count
+			var row_min := minf(
+				_fast_col_surface_height(col_heights, base_col, minimum_offset, offsets, inv_spans),
+				_fast_col_surface_height(col_heights, base_col, maximum_offset, offsets, inv_spans)
+			)
+			for col_idx: int in col_count:
+				var off := offsets[col_idx]
+				if off > minimum_offset and off < maximum_offset:
+					row_min = minf(row_min, col_heights[base_col + col_idx])
+			minimum_height = minf(minimum_height, row_min)
+		return minimum_height - TERRAIN_SURFACE_GAP
 	var frames: Array[Dictionary] = profile[&"frames"]
 	var outer_half_width: float = profile[&"outer_half_width"]
 	var arc_distance: float = sample[&"arc_distance"]

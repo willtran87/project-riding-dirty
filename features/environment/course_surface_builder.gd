@@ -157,6 +157,19 @@ static func build_additive_overlay(
 	var end_distance: float = frames[end_index][&"distance"]
 	var actual_length := maxf(end_distance - start_distance, 0.001)
 	var lateral_blend_width := _overlay_lateral_blend_width(half_overlay_width, config)
+	var col_relief_blend := PackedFloat32Array()
+	var col_uv_x := PackedFloat32Array()
+	col_relief_blend.resize(column_count)
+	col_uv_x.resize(column_count)
+	var inv_base_width := 1.0 / maxf(base_width, 0.1)
+	for column: int in column_count:
+		var offset := offsets[column]
+		var edge_distance := maxf(
+			minf(offset - overlay_min_offset, overlay_max_offset - offset),
+			0.0
+		)
+		col_relief_blend[column] = smoothstep(0.0, lateral_blend_width, edge_distance)
+		col_uv_x[column] = offset * inv_base_width + 0.5
 	var verified_minimum := INF
 	for row: int in row_count:
 		var frame: Dictionary = frames[start_index + row]
@@ -168,41 +181,29 @@ static func build_additive_overlay(
 			else _receiver_overlay_ratio(weight)
 		)
 		var relief := maxf(relief_height, 0.0) * relief_ratio
-		# The first/last rows need to be exactly flush with the ribbon. The old
-		# 0.06 m minimum made every otherwise open ramp end a physical wheel lip.
-		# Ease toward the requested interior render bias; broad dirt ramps request
-		# 8 mm, while the timber deck retains its visibly raised interior.
 		var endpoint_blend := minf(
 			smoothstep(0.0, 0.14, weight),
 			smoothstep(0.0, 0.14, 1.0 - weight)
 		)
 		var base_separation := maxf(minimum_separation, 0.0) * endpoint_blend
+		var row_total_lift := base_separation + relief
 		var position: Vector3 = frame[&"position"]
 		var right: Vector3 = frame[&"right"]
 		var up: Vector3 = frame[&"up"]
+		var uv_y := frame_distance / 7.0
+		var row_base := row * column_count
 		for column: int in column_count:
 			var offset := offsets[column]
-			var edge_distance := maxf(
-				minf(offset - overlay_min_offset, overlay_max_offset - offset),
-				0.0
-			)
-			var lateral_relief_blend := smoothstep(0.0, lateral_blend_width, edge_distance)
 			var visual_height := _profile_height_at(frame, offset, base_width, visual_profile)
 			var collision_height := _profile_height_at(frame, offset, base_width, collision_profile)
 			var envelope_height := maxf(visual_height, collision_height)
 			var base_vertex := position + right * offset + up * envelope_height
-			# Feather jump relief into the surrounding ribbon at both side edges.
-			# Full-width vertical cliffs looked like mesh cut-through from oblique
-			# cameras; the central race lanes retain the complete authored height.
-			# Both side boundaries share the exact base-ribbon vertices. Only the
-			# dirt volume inside those boundaries rises, so there is no floating side
-			# band or collision curb where a recovery line meets the jump.
-			var separation := (base_separation + relief) * lateral_relief_blend
-			var vertex_index := row * column_count + column
+			var separation := row_total_lift * col_relief_blend[column]
+			var vertex_index := row_base + column
 			base_vertices[vertex_index] = base_vertex
-			vertices[vertex_index] = base_vertex + Vector3.UP * separation
-			uvs[vertex_index] = Vector2(offset / maxf(base_width, 0.1) + 0.5, frame_distance / 7.0)
-			verified_minimum = minf(verified_minimum, vertices[vertex_index].y - base_vertex.y)
+			vertices[vertex_index] = Vector3(base_vertex.x, base_vertex.y + separation, base_vertex.z)
+			uvs[vertex_index] = Vector2(col_uv_x[column], uv_y)
+			verified_minimum = minf(verified_minimum, separation)
 	for row: int in row_count:
 		var expected_up: Vector3 = frames[start_index + row][&"up"]
 		for column: int in column_count:
@@ -320,6 +321,8 @@ static func _add_overlay_rut_visuals(
 		visual.name = "OverlayRut%02d" % rut_index
 		visual.mesh = mesh
 		visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		visual.visibility_range_end = 150.0
+		visual.visibility_range_end_margin = 20.0
 		body.add_child(visual)
 
 
@@ -700,7 +703,9 @@ static func _build_chunk(
 		var visual_height := -visual_rut_depth + 0.009 if is_physical_lane else 0.022
 		var rut_heights := PackedFloat32Array([visual_height, visual_height])
 		var rut_mesh := _create_strip_mesh(frames, start_index, end_index, rut_offsets, rut_heights, width, rut_material)
-		_add_visual(chunk, "Rut%02d" % rut_index, rut_mesh, false)
+		var rut_instance := _add_visual(chunk, "Rut%02d" % rut_index, rut_mesh, false)
+		rut_instance.visibility_range_end = 220.0
+		rut_instance.visibility_range_end_margin = 24.0
 
 	# Collision is welded once across the full ribbon by
 	# `_build_continuous_collision`; chunks remain visual-only.
@@ -747,53 +752,91 @@ static func _create_strip_mesh(
 	var collapse_height := heights[0]
 	for base_height: float in heights:
 		collapse_height = maxf(collapse_height, base_height)
+	var half_width := width * 0.5
+	var berm_inner := half_width * 0.64
+	var inv_width := 1.0 / maxf(width, 0.1)
+	var unit_edge_ratios := PackedFloat32Array()
+	var unit_uv_x := PackedFloat32Array()
+	unit_edge_ratios.resize(column_count)
+	unit_uv_x.resize(column_count)
+	for column: int in column_count:
+		unit_edge_ratios[column] = smoothstep(berm_inner, half_width, absf(offsets[column]))
+		unit_uv_x[column] = offsets[column] * inv_width + 0.5
 	for row: int in row_count:
 		var frame: Dictionary = frames[start_index + row]
 		var position: Vector3 = frame[&"position"]
 		var right: Vector3 = frame[&"right"]
 		var up: Vector3 = frame[&"up"]
 		var distance: float = frame[&"distance"]
+		var curvature: float = frame[&"curvature"]
+		var berm_height: float = frame[&"berm_height"]
 		var width_scale: float = frame.get(&"width_scale", 1.0)
 		var surface_lift: float = frame.get(&"surface_lift", 0.0)
 		var endpoint_blend: float = frame.get(&"endpoint_blend", 1.0)
-		for column: int in column_count:
-			var vertex_index := row * column_count + column
-			var scaled_offset := offsets[column] * width_scale
-			var tapered_height := lerpf(collapse_height, heights[column], endpoint_blend)
-			var height := _height_with_berm(frame, scaled_offset, tapered_height, width) + surface_lift
-			vertices[vertex_index] = position + right * scaled_offset + up * height
-			uvs[vertex_index] = Vector2(scaled_offset / maxf(width, 0.1) + 0.5, distance / 7.0)
+		var row_base := row * column_count
+		var uv_y := distance / 7.0
+		if width_scale == 1.0 and endpoint_blend == 1.0:
+			for column: int in column_count:
+				var offset := offsets[column]
+				var is_outside := (offset > 0.0 and curvature > 0.0) or (offset < 0.0 and curvature < 0.0)
+				var height := heights[column] + (berm_height * unit_edge_ratios[column] if is_outside else 0.0) + surface_lift
+				var vertex_index := row_base + column
+				vertices[vertex_index] = position + right * offset + up * height
+				uvs[vertex_index] = Vector2(unit_uv_x[column], uv_y)
+		else:
+			for column: int in column_count:
+				var scaled_offset := offsets[column] * width_scale
+				var tapered_height := lerpf(collapse_height, heights[column], endpoint_blend)
+				var is_outside := (scaled_offset > 0.0 and curvature > 0.0) or (scaled_offset < 0.0 and curvature < 0.0)
+				var edge_ratio := smoothstep(berm_inner, half_width, absf(scaled_offset)) if is_outside else 0.0
+				var height := tapered_height + berm_height * edge_ratio + surface_lift
+				var vertex_index := row_base + column
+				vertices[vertex_index] = position + right * scaled_offset + up * height
+				uvs[vertex_index] = Vector2(scaled_offset * inv_width + 0.5, uv_y)
 	for row: int in row_count:
 		var global_row := start_index + row
-		var frame: Dictionary = frames[global_row]
-		var expected_up: Vector3 = frame[&"up"]
+		var expected_up: Vector3 = frames[global_row][&"up"]
+		var row_base := row * column_count
+		if row > 0 and row < row_count - 1:
+			var prev_base := (row - 1) * column_count
+			var next_base := (row + 1) * column_count
+			for column: int in column_count:
+				var previous_column := maxi(column - 1, 0)
+				var next_column := mini(column + 1, column_count - 1)
+				var along := vertices[next_base + column] - vertices[prev_base + column]
+				var across := vertices[row_base + next_column] - vertices[row_base + previous_column]
+				var normal := across.cross(along).normalized()
+				if normal.dot(expected_up) < 0.0:
+					normal = -normal
+				normals[row_base + column] = normal if normal.length_squared() > 0.1 else expected_up
+			continue
 		var previous_global_row := maxi(global_row - 1, 0)
 		var next_global_row := mini(global_row + 1, frames.size() - 1)
+		var previous_row := maxi(row - 1, 0)
+		var next_row := mini(row + 1, row_count - 1)
 		for column: int in column_count:
-			var previous_row := maxi(row - 1, 0)
-			var next_row := mini(row + 1, row_count - 1)
 			var previous_column := maxi(column - 1, 0)
 			var next_column := mini(column + 1, column_count - 1)
 			var previous_position: Vector3
 			var next_position: Vector3
-			if previous_global_row == global_row:
+			if previous_global_row == global_row or row > 0:
 				previous_position = vertices[previous_row * column_count + column]
 			else:
 				previous_position = _strip_vertex_for_frame(
 					frames[previous_global_row], offsets[column], heights[column], collapse_height, width
 				)
-			if next_global_row == global_row:
+			if next_global_row == global_row or row < row_count - 1:
 				next_position = vertices[next_row * column_count + column]
 			else:
 				next_position = _strip_vertex_for_frame(
 					frames[next_global_row], offsets[column], heights[column], collapse_height, width
 				)
 			var along := next_position - previous_position
-			var across := vertices[row * column_count + next_column] - vertices[row * column_count + previous_column]
+			var across := vertices[row_base + next_column] - vertices[row_base + previous_column]
 			var normal := across.cross(along).normalized()
 			if normal.dot(expected_up) < 0.0:
 				normal = -normal
-			normals[row * column_count + column] = normal if normal.length_squared() > 0.1 else expected_up
+			normals[row_base + column] = normal if normal.length_squared() > 0.1 else expected_up
 	var indices := _strip_indices(row_count, column_count)
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
@@ -841,24 +884,55 @@ static func _create_collision_faces(
 	var collapse_height := heights[0]
 	for base_height: float in heights:
 		collapse_height = maxf(collapse_height, base_height)
+	var half_width := width * 0.5
+	var berm_inner := half_width * 0.64
+	var unit_edge_ratios := PackedFloat32Array()
+	unit_edge_ratios.resize(column_count)
+	for column: int in column_count:
+		unit_edge_ratios[column] = smoothstep(berm_inner, half_width, absf(offsets[column]))
 	for row: int in row_count:
 		var frame: Dictionary = frames[start_index + row]
 		var position: Vector3 = frame[&"position"]
 		var right: Vector3 = frame[&"right"]
 		var up: Vector3 = frame[&"up"]
+		var curvature: float = frame[&"curvature"]
+		var berm_height: float = frame[&"berm_height"]
 		var width_scale: float = frame.get(&"width_scale", 1.0)
 		var surface_lift: float = frame.get(&"surface_lift", 0.0)
 		var endpoint_blend: float = frame.get(&"endpoint_blend", 1.0)
-		for column: int in column_count:
-			var scaled_offset := offsets[column] * width_scale
-			var tapered_height := lerpf(collapse_height, heights[column], endpoint_blend)
-			var height := _height_with_berm(frame, scaled_offset, tapered_height, width) + surface_lift
-			vertices[row * column_count + column] = position + right * scaled_offset + up * height
-	var indices := _strip_indices(row_count, column_count)
+		var row_base := row * column_count
+		if width_scale == 1.0 and endpoint_blend == 1.0:
+			for column: int in column_count:
+				var offset := offsets[column]
+				var is_outside := (offset > 0.0 and curvature > 0.0) or (offset < 0.0 and curvature < 0.0)
+				var height := heights[column] + (berm_height * unit_edge_ratios[column] if is_outside else 0.0) + surface_lift
+				vertices[row_base + column] = position + right * offset + up * height
+		else:
+			for column: int in column_count:
+				var scaled_offset := offsets[column] * width_scale
+				var tapered_height := lerpf(collapse_height, heights[column], endpoint_blend)
+				var is_outside := (scaled_offset > 0.0 and curvature > 0.0) or (scaled_offset < 0.0 and curvature < 0.0)
+				var edge_ratio := smoothstep(berm_inner, half_width, absf(scaled_offset)) if is_outside else 0.0
+				var height := tapered_height + berm_height * edge_ratio + surface_lift
+				vertices[row_base + column] = position + right * scaled_offset + up * height
 	var faces := PackedVector3Array()
-	faces.resize(indices.size())
-	for index: int in indices.size():
-		faces[index] = vertices[indices[index]]
+	faces.resize((row_count - 1) * (column_count - 1) * 6)
+	var cursor := 0
+	for row: int in range(row_count - 1):
+		var row_base := row * column_count
+		var next_base := (row + 1) * column_count
+		for column: int in range(column_count - 1):
+			var va := vertices[row_base + column]
+			var vb := vertices[next_base + column]
+			var vc := vertices[row_base + column + 1]
+			var vd := vertices[next_base + column + 1]
+			faces[cursor] = va
+			faces[cursor + 1] = vb
+			faces[cursor + 2] = vc
+			faces[cursor + 3] = vc
+			faces[cursor + 4] = vb
+			faces[cursor + 5] = vd
+			cursor += 6
 	return faces
 
 
@@ -893,7 +967,7 @@ static func _height_with_berm(frame: Dictionary, offset: float, base_height: flo
 	return base_height + (float(frame[&"berm_height"]) * edge_ratio if is_outside else 0.0)
 
 
-static func _add_visual(parent: Node3D, node_name: String, mesh: Mesh, casts_shadow: bool) -> void:
+static func _add_visual(parent: Node3D, node_name: String, mesh: Mesh, casts_shadow: bool) -> MeshInstance3D:
 	var instance := MeshInstance3D.new()
 	instance.name = node_name
 	instance.mesh = mesh
@@ -903,3 +977,4 @@ static func _add_visual(parent: Node3D, node_name: String, mesh: Mesh, casts_sha
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	)
 	parent.add_child(instance)
+	return instance

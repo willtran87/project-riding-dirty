@@ -6,8 +6,10 @@ const BACKUP_SUFFIX: String = ".backup"
 const VERIFIED_JSON_CODEC := preload("res://common/verified_json_codec.gd")
 const VISIBILITY_STATE := preload("res://common/web_visibility_state.gd")
 
+var _browser_window: JavaScriptObject
 var _visibility_callback: JavaScriptObject
 var _visibility_state: WebVisibilityState = VISIBILITY_STATE.new()
+var _last_encoded_game_text_state: String = ""
 var _last_game_text_state: Dictionary = {
 	&"schema_version": 1,
 	&"mode": "LOADING",
@@ -18,6 +20,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	if not OS.has_feature("web"):
 		return
+	_browser_window = JavaScriptBridge.get_interface("window")
 	_install_input_guard()
 	_install_visibility_handler()
 	_install_game_test_bridge()
@@ -25,12 +28,25 @@ func _ready() -> void:
 
 func publish_game_text_state(snapshot: Dictionary) -> void:
 	_last_game_text_state = snapshot.duplicate(true)
+	_push_game_text_state_to_browser()
+
+
+func publish_owned_game_text_state(snapshot: Dictionary) -> void:
+	_last_game_text_state = snapshot
+	_push_game_text_state_to_browser()
+
+
+func _push_game_text_state_to_browser() -> void:
 	if not OS.has_feature("web"):
 		return
 	var encoded := JSON.stringify(_last_game_text_state)
-	JavaScriptBridge.eval(
-		"window.__ridingDirtyStateJSON = %s;" % JSON.stringify(encoded)
-	)
+	if encoded == _last_encoded_game_text_state:
+		return
+	_last_encoded_game_text_state = encoded
+	if _browser_window == null:
+		_browser_window = JavaScriptBridge.get_interface("window")
+	if _browser_window != null:
+		_browser_window.__ridingDirtyStateJSON = encoded
 
 
 func get_game_text_state_snapshot() -> Dictionary:
@@ -190,10 +206,11 @@ func _install_game_test_bridge() -> void:
 
 func _install_visibility_handler() -> void:
 	_visibility_callback = JavaScriptBridge.create_callback(_on_visibility_changed)
-	var browser_window: JavaScriptObject = JavaScriptBridge.get_interface("window")
-	if browser_window == null:
+	if _browser_window == null:
+		_browser_window = JavaScriptBridge.get_interface("window")
+	if _browser_window == null:
 		return
-	browser_window.ridingDirtyVisibilityChanged = _visibility_callback
+	_browser_window.ridingDirtyVisibilityChanged = _visibility_callback
 	JavaScriptBridge.eval("""
 		document.addEventListener('visibilitychange', function () {
 			window.ridingDirtyVisibilityChanged(document.hidden);

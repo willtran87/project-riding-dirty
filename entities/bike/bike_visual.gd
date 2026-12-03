@@ -17,7 +17,36 @@ const WEARABLE_MATERIAL_KEYS: Array[StringName] = [
 
 static var _shared_pack_meshes: Dictionary = {}
 static var _shared_pack_neutral_materials: Dictionary = {}
+static var _shared_pack_vertex_material: StandardMaterial3D
 static var _shared_pack_shadow_mesh: ArrayMesh
+static var _shared_soft_particle_texture: Texture2D
+static var _shared_dust_ramp: GradientTexture1D
+static var _shared_dust_scale_curve: CurveTexture
+static var _shared_boost_ramp: GradientTexture1D
+static var _shared_soft_quad_small: QuadMesh
+static var _shared_soft_quad_large: QuadMesh
+static var _shared_clod_mesh: SphereMesh
+static var _shared_boost_streak_mesh: BoxMesh
+static var _shared_skid_mesh: BoxMesh
+static var _shared_skid_material: StandardMaterial3D
+static var _active_instance_count: int = 0
+
+
+static func clear_shared_caches() -> void:
+	_shared_pack_meshes.clear()
+	_shared_pack_neutral_materials.clear()
+	_shared_pack_vertex_material = null
+	_shared_pack_shadow_mesh = null
+	_shared_soft_particle_texture = null
+	_shared_dust_ramp = null
+	_shared_dust_scale_curve = null
+	_shared_boost_ramp = null
+	_shared_soft_quad_small = null
+	_shared_soft_quad_large = null
+	_shared_clod_mesh = null
+	_shared_boost_streak_mesh = null
+	_shared_skid_mesh = null
+	_shared_skid_material = null
 
 var _front_wheel_pivot: Node3D
 var _rear_wheel_pivot: Node3D
@@ -44,6 +73,7 @@ var _landing_dust: GPUParticles3D
 var _boost_trail: GPUParticles3D
 var _boost_burst: GPUParticles3D
 var _rider_torso_root: Node3D
+var _skid_pool_root: Node3D
 var _skid_marks: Array[MeshInstance3D] = []
 var _skid_index: int = 0
 var _skid_time: float = 0.0
@@ -52,13 +82,27 @@ var _ride_phase: float = 0.0
 var _wobble_phase: float = 0.0
 var _current_surface: StringName = &"PACKED"
 var _surface_tint: Color = Color(0.44, 0.27, 0.14, 1.0)
-var _soft_particle_texture: Texture2D
 var _number_labels: Array[Label3D] = []
 var _active_trick_pose: StringName = &"NONE"
 var _trick_pose_blend: float = 0.0
 var _trick_pose_strength: float = 0.0
 var _trick_pose_side: float = 0.0
-var _trick_limb_targets: Dictionary = {}
+var _limb_left_hand: Vector3 = Vector3.ZERO
+var _limb_right_hand: Vector3 = Vector3.ZERO
+var _limb_left_foot: Vector3 = Vector3.ZERO
+var _limb_right_foot: Vector3 = Vector3.ZERO
+var _neutral_left_hand: Vector3 = Vector3.ZERO
+var _neutral_right_hand: Vector3 = Vector3.ZERO
+var _neutral_left_foot: Vector3 = Vector3.ZERO
+var _neutral_right_foot: Vector3 = Vector3.ZERO
+var _wear_observation_scratch: Dictionary = {
+	&"surface": &"PACKED",
+	&"weather": &"CLEAR",
+	&"grounded": false,
+	&"dust_amount": 0.0,
+	&"roost_intensity": 0.0,
+	&"speed_mps": 0.0,
+}
 var _rider_cosmetics: Dictionary = {}
 var _equipment_weather: StringName = &"CLEAR"
 var _equipment_wear: Dictionary = {}
@@ -70,6 +114,13 @@ var _crash_scratches: Array[MeshInstance3D] = []
 var _decal_roots: Dictionary[StringName, Node3D] = {}
 var _sponsor_roots: Dictionary[StringName, Node3D] = {}
 var _sponsor_labels: Array[Label3D] = []
+var _brake_light_material: StandardMaterial3D
+var _afterburner_cone: MeshInstance3D
+var _afterburner_material: StandardMaterial3D
+var _contact_shadow: MeshInstance3D
+var _contact_shadow_material: StandardMaterial3D
+var _previous_pose_speed: float = 0.0
+var _afterburner_phase: float = 0.0
 
 var _materials: Dictionary[StringName, StandardMaterial3D] = {}
 var _pack_effects_enabled: bool = false
@@ -105,11 +156,16 @@ func _ready() -> void:
 	set_process(pack_variant)
 
 
+func _enter_tree() -> void:
+	_active_instance_count += 1
+
+
 func _exit_tree() -> void:
-	for mark: MeshInstance3D in _skid_marks:
-		if is_instance_valid(mark):
-			mark.queue_free()
 	_skid_marks.clear()
+	_skid_pool_root = null
+	_active_instance_count = maxi(_active_instance_count - 1, 0)
+	if _active_instance_count == 0:
+		clear_shared_caches()
 
 
 func _process(_delta: float) -> void:
@@ -127,9 +183,12 @@ func _pack_detail_visible() -> bool:
 
 
 static func pack_detail_may_be_visible(position: Vector3, camera_transform: Transform3D) -> bool:
-	# Conservative six-metre envelope: only cull fully behind the camera. Side
-	# frustum edges, near riders, and their existing shadow proxy remain intact.
-	return (position - camera_transform.origin).dot(-camera_transform.basis.z.normalized()) >= -6.0
+	# Conservative six-metre rear envelope and 135 m articulation horizon: skip
+	# limb/suspension matrix rebuilds when fully behind the camera or sub-pixel far.
+	var offset := position - camera_transform.origin
+	if offset.length_squared() > 135.0 * 135.0:
+		return false
+	return offset.dot(-camera_transform.basis.z.normalized()) >= -6.0
 
 
 func get_pack_work_snapshot() -> Dictionary:
@@ -205,14 +264,18 @@ func update_pose(
 	)
 	if rear_contact_valid:
 		_set_dirt_emitter_transform(rear_contact_point, rear_contact_normal, rear_contact_forward)
-	advance_equipment_wear_observation({
-		&"surface": surface,
-		&"weather": _equipment_weather,
-		&"grounded": rear_contact_valid,
-		&"dust_amount": dust_amount,
-		&"roost_intensity": roost_intensity,
-		&"speed_mps": speed_mps,
-	}, delta)
+	if not pack_variant:
+		_wear_observation_scratch[&"surface"] = surface
+		_wear_observation_scratch[&"weather"] = _equipment_weather
+		_wear_observation_scratch[&"grounded"] = rear_contact_valid
+		_wear_observation_scratch[&"dust_amount"] = dust_amount
+		_wear_observation_scratch[&"roost_intensity"] = roost_intensity
+		_wear_observation_scratch[&"speed_mps"] = speed_mps
+		advance_equipment_wear_observation(_wear_observation_scratch, delta)
+		_update_hero_lighting_and_shadow(
+			speed_mps, lean, boosting, rear_contact_valid,
+			rear_contact_point, rear_contact_normal, delta
+		)
 	_update_dirt_intensity(dust_amount, roost_intensity, surface)
 	_dust.emitting = rear_contact_valid and dust_amount > 0.07
 	_roost.emitting = rear_contact_valid and roost_intensity > 0.14
@@ -281,6 +344,10 @@ func reset_terrain_feedback() -> void:
 		particles.restart()
 		particles.emitting = false
 	_skid_time = 0.0
+	if _afterburner_cone != null:
+		_afterburner_cone.visible = false
+	if _contact_shadow != null:
+		_contact_shadow.visible = false
 
 
 func reset_equipment_wear() -> void:
@@ -301,9 +368,12 @@ func configure_equipment_weather(weather: StringName) -> void:
 func advance_equipment_wear_observation(observation: Dictionary, delta: float) -> void:
 	if pack_variant:
 		return
-	var resolved := observation.duplicate(true)
-	resolved[&"weather"] = resolved.get(&"weather", _equipment_weather)
-	_equipment_wear = RIDER_EQUIPMENT_WEAR.advance(_equipment_wear, resolved, delta)
+	if observation.has(&"weather"):
+		_equipment_wear = RIDER_EQUIPMENT_WEAR.advance(_equipment_wear, observation, delta)
+	else:
+		var resolved := observation.duplicate(false)
+		resolved[&"weather"] = _equipment_weather
+		_equipment_wear = RIDER_EQUIPMENT_WEAR.advance(_equipment_wear, resolved, delta)
 	_equipment_wear_presentation_time -= maxf(delta, 0.0)
 	if _equipment_wear_presentation_time <= 0.0:
 		_equipment_wear_presentation_time = 0.08
@@ -766,23 +836,32 @@ func _any_overlay_visible(overlays: Array[MeshInstance3D]) -> bool:
 
 
 func _create_materials() -> void:
-	_materials[&"red"] = _material(Color("d93a2f"), 0.32, 0.0)
-	_materials[&"cream"] = _material(Color("f5d67b"), 0.55, 0.0)
-	_materials[&"rubber"] = _material(Color("111318"), 0.94, 0.0)
-	_materials[&"metal"] = _material(Color("727b83"), 0.34, 1.0)
-	_materials[&"engine"] = _material(Color("20262b"), 0.48, 1.0)
+	_materials[&"red"] = _material(Color("d93a2f"), 0.22, 0.04)
+	_materials[&"cream"] = _material(Color("f5d67b"), 0.34, 0.02)
+	_materials[&"rubber"] = _material(Color("111318"), 0.90, 0.0)
+	_materials[&"metal"] = _material(Color("9aa5b0"), 0.22, 0.96)
+	_materials[&"engine"] = _material(Color("242b31"), 0.38, 0.92)
 	_materials[&"denim"] = _material(Color("1a365d"), 0.78, 0.0)
 	_materials[&"jersey"] = _material(Color("d93a2f"), 0.82, 0.0)
-	_materials[&"helmet"] = _material(Color("f2b632"), 0.52, 0.0)
-	_materials[&"visor"] = _material(Color("121c24"), 0.1, 1.0)
-	_materials[&"goggles"] = _material(Color("9fd7e5"), 0.12, 0.65)
-	_materials[&"boots"] = _material(Color("171d24"), 0.72, 0.0)
-	_materials[&"gloves"] = _material(Color("171d24"), 0.56, 0.0)
-	_materials[&"protection"] = _material(Color("f2f0df"), 0.68, 0.0)
-	_materials[&"accessory"] = _material(Color("293842"), 0.62, 0.0)
-	_materials[&"skin"] = _material(Color("b97856"), 0.64, 0.0)
-	_materials[&"decal_primary"] = _material(Color("d93a2f"), 0.32, 0.0)
-	_materials[&"decal_secondary"] = _material(Color("f7e5b2"), 0.38, 0.0)
+	_materials[&"helmet"] = _material(Color("f2b632"), 0.20, 0.06)
+	_materials[&"visor"] = _material(Color("0e1720"), 0.06, 1.0)
+	_materials[&"goggles"] = _material(Color("54d6ff"), 0.08, 0.88)
+	_materials[&"goggles"].emission_enabled = true
+	_materials[&"goggles"].emission = Color("0d4761")
+	_materials[&"goggles"].emission_energy_multiplier = 0.42
+	_materials[&"boots"] = _material(Color("171d24"), 0.62, 0.04)
+	_materials[&"gloves"] = _material(Color("171d24"), 0.52, 0.0)
+	_materials[&"protection"] = _material(Color("f2f0df"), 0.44, 0.04)
+	_materials[&"accessory"] = _material(Color("293842"), 0.56, 0.0)
+	_materials[&"skin"] = _material(Color("b97856"), 0.62, 0.0)
+	_materials[&"decal_primary"] = _material(Color("d93a2f"), 0.22, 0.04)
+	_materials[&"decal_secondary"] = _material(Color("f7e5b2"), 0.26, 0.04)
+	for glossy_key: StringName in [&"red", &"cream", &"helmet", &"decal_primary", &"decal_secondary", &"metal"]:
+		_materials[glossy_key].metallic_specular = 0.82
+	for rim_key: StringName in [&"jersey", &"denim", &"boots", &"gloves", &"protection", &"helmet", &"red"]:
+		_materials[rim_key].rim_enabled = true
+		_materials[rim_key].rim = 0.38 if rim_key in [&"jersey", &"denim"] else 0.24
+		_materials[rim_key].rim_tint = 0.46
 	_materials[&"wear"] = _overlay_material(Color(0.25, 0.14, 0.07, 0.0))
 	_materials[&"scrape"] = _overlay_material(Color(0.08, 0.08, 0.09, 0.0))
 	if pack_variant:
@@ -849,6 +928,8 @@ func _build_bike() -> void:
 	_batch_box(chassis_parts, &"rubber", Vector3(0.39, 0.055, 0.508449), Vector3(0.0, 0.77, 0.415933), Vector3(0.035, 0.0, 0.0))
 	_batch_tapered_box(chassis_parts, &"red", 0.48, 0.22, 0.065, 0.626855, Vector3(0.0, 0.68, 0.854731), Vector3(0.16, 0.0, 0.0))
 	_commit_mesh_batch("DetailedChassis", chassis_parts, self)
+	if not pack_variant:
+		_build_hero_lighting_and_shadow()
 
 	var front_parts: Dictionary = {}
 	for side: float in [-1.0, 1.0]:
@@ -923,22 +1004,28 @@ func _build_bike() -> void:
 	_batch_box(rider_parts, &"helmet", Vector3(0.36, 0.19, 0.22), Vector3(0.0, 1.52, -0.39), Vector3(-0.08, 0.0, 0.0))
 	_batch_box(rider_parts, &"helmet", Vector3(0.43, 0.035, 0.28), Vector3(0.0, 1.82, -0.31), Vector3(-0.18, 0.0, 0.0))
 	_batch_box(rider_parts, &"helmet", Vector3(0.065, 0.43, 0.22), Vector3(-0.24, 1.62, -0.15), Vector3(0.0, 0.0, 0.08))
-	_commit_mesh_batch("RiderBodyBatch", rider_parts, _rider_torso_root)
-	var goggles_parts: Dictionary = {}
-	_batch_box(goggles_parts, &"goggles", Vector3(0.39, 0.13, 0.055), Vector3(0.0, 1.64, -0.445), Vector3(-0.08, 0.0, 0.0))
-	_commit_mesh_batch("RiderGoggles", goggles_parts, _rider_torso_root)
-	_rider_goggles_mesh = _rider_torso_root.get_node_or_null("RiderGoggles_goggles") as MeshInstance3D
-	var protection_parts: Dictionary = {}
-	_batch_box(protection_parts, &"protection", Vector3(0.48, 0.34, 0.07), Vector3(0.0, 1.12, -0.205), Vector3(-0.14, 0.0, 0.0))
-	_batch_box(protection_parts, &"protection", Vector3(0.42, 0.36, 0.05), Vector3(0.0, 1.08, 0.235), Vector3(-0.18, 0.0, 0.0))
-	_commit_mesh_batch("RiderProtection", protection_parts, _rider_torso_root)
-	_rider_protection_mesh = _rider_torso_root.get_node_or_null("RiderProtection_protection") as MeshInstance3D
-	var accessory_parts: Dictionary = {}
-	_batch_box(accessory_parts, &"accessory", Vector3(0.32, 0.4, 0.13), Vector3(0.0, 1.06, 0.33), Vector3(-0.18, 0.0, 0.0))
-	_batch_torus(accessory_parts, &"accessory", 0.16, 0.205, Vector3(0.0, 1.39, -0.02), Vector3(PI * 0.5, 0.0, 0.0), 12, 5)
-	_commit_mesh_batch("RiderAccessory", accessory_parts, _rider_torso_root)
-	_rider_accessory_mesh = _rider_torso_root.get_node_or_null("RiderAccessory_accessory") as MeshInstance3D
-	_rider_accessory_mesh.visible = false
+	if pack_variant:
+		_batch_box(rider_parts, &"goggles", Vector3(0.39, 0.13, 0.055), Vector3(0.0, 1.64, -0.445), Vector3(-0.08, 0.0, 0.0))
+		_batch_box(rider_parts, &"protection", Vector3(0.48, 0.34, 0.07), Vector3(0.0, 1.12, -0.205), Vector3(-0.14, 0.0, 0.0))
+		_batch_box(rider_parts, &"protection", Vector3(0.42, 0.36, 0.05), Vector3(0.0, 1.08, 0.235), Vector3(-0.18, 0.0, 0.0))
+		_commit_mesh_batch("RiderBodyBatch", rider_parts, _rider_torso_root)
+	else:
+		_commit_mesh_batch("RiderBodyBatch", rider_parts, _rider_torso_root)
+		var goggles_parts: Dictionary = {}
+		_batch_box(goggles_parts, &"goggles", Vector3(0.39, 0.13, 0.055), Vector3(0.0, 1.64, -0.445), Vector3(-0.08, 0.0, 0.0))
+		_commit_mesh_batch("RiderGoggles", goggles_parts, _rider_torso_root)
+		_rider_goggles_mesh = _rider_torso_root.get_node_or_null("RiderGoggles_goggles") as MeshInstance3D
+		var protection_parts: Dictionary = {}
+		_batch_box(protection_parts, &"protection", Vector3(0.48, 0.34, 0.07), Vector3(0.0, 1.12, -0.205), Vector3(-0.14, 0.0, 0.0))
+		_batch_box(protection_parts, &"protection", Vector3(0.42, 0.36, 0.05), Vector3(0.0, 1.08, 0.235), Vector3(-0.18, 0.0, 0.0))
+		_commit_mesh_batch("RiderProtection", protection_parts, _rider_torso_root)
+		_rider_protection_mesh = _rider_torso_root.get_node_or_null("RiderProtection_protection") as MeshInstance3D
+		var accessory_parts: Dictionary = {}
+		_batch_box(accessory_parts, &"accessory", Vector3(0.32, 0.4, 0.13), Vector3(0.0, 1.06, 0.33), Vector3(-0.18, 0.0, 0.0))
+		_batch_torus(accessory_parts, &"accessory", 0.16, 0.205, Vector3(0.0, 1.39, -0.02), Vector3(PI * 0.5, 0.0, 0.0), 12, 5)
+		_commit_mesh_batch("RiderAccessory", accessory_parts, _rider_torso_root)
+		_rider_accessory_mesh = _rider_torso_root.get_node_or_null("RiderAccessory_accessory") as MeshInstance3D
+		_rider_accessory_mesh.visible = false
 	_build_rider_limb_multimeshes()
 	_update_suspension_geometry(-0.39, -0.39)
 	_update_rider_limbs(0.0, 0.0, false)
@@ -1161,6 +1248,21 @@ func _apply_pack_render_budget() -> void:
 		var geometry := raw_geometry as GeometryInstance3D
 		if geometry != null:
 			geometry.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			if geometry is Label3D:
+				geometry.visibility_range_end = 42.0
+				geometry.visibility_range_end_margin = 6.0
+			elif (
+				geometry.name.begins_with("ForkLowerBatch")
+				or geometry.name.begins_with("SwingarmBatch")
+				or geometry.name.begins_with("ShockBatch")
+				or geometry.name == &"ArticulatedGloves"
+				or geometry.name == &"ArticulatedBoots"
+			):
+				geometry.visibility_range_end = 85.0
+				geometry.visibility_range_end_margin = 10.0
+			elif not (geometry is GPUParticles3D):
+				geometry.visibility_range_end = 260.0
+				geometry.visibility_range_end_margin = 24.0
 	_build_pack_shadow_proxy()
 
 
@@ -1180,6 +1282,8 @@ func _build_pack_shadow_proxy() -> void:
 	proxy.mesh = _shared_pack_shadow_mesh
 	proxy.material_override = _materials[&"rubber"]
 	proxy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	proxy.visibility_range_end = 160.0
+	proxy.visibility_range_end_margin = 16.0
 	add_child(proxy)
 
 
@@ -1259,20 +1363,38 @@ func _create_dust_emitter(effect: StringName) -> GPUParticles3D:
 			process_material.gravity = Vector3(0.0, -4.5, 0.0)
 			process_material.scale_min = 0.4
 			process_material.scale_max = 1.2
-	var gradient := Gradient.new()
-	gradient.set_color(0, Color(1.0, 1.0, 1.0, 0.94))
-	gradient.add_point(0.62, Color(1.0, 1.0, 1.0, 0.52))
-	gradient.set_color(gradient.get_point_count() - 1, Color(1.0, 1.0, 1.0, 0.0))
-	var ramp := GradientTexture1D.new()
-	ramp.gradient = gradient
-	process_material.color_ramp = ramp
+	if _shared_dust_ramp == null:
+		var gradient := Gradient.new()
+		gradient.set_color(0, Color(1.0, 1.0, 1.0, 0.94))
+		gradient.add_point(0.62, Color(1.0, 1.0, 1.0, 0.52))
+		gradient.set_color(gradient.get_point_count() - 1, Color(1.0, 1.0, 1.0, 0.0))
+		var ramp := GradientTexture1D.new()
+		ramp.gradient = gradient
+		_shared_dust_ramp = ramp
+	if _shared_dust_scale_curve == null:
+		var curve := Curve.new()
+		curve.add_point(Vector2(0.0, 0.38))
+		curve.add_point(Vector2(0.45, 0.96))
+		curve.add_point(Vector2(1.0, 1.42))
+		var curve_tex := CurveTexture.new()
+		curve_tex.width = 64
+		curve_tex.curve = curve
+		_shared_dust_scale_curve = curve_tex
+	process_material.color_ramp = _shared_dust_ramp
+	if effect != &"CLODS":
+		process_material.scale_curve = _shared_dust_scale_curve
 	particles.process_material = process_material
-	particles.draw_pass_1 = _create_clod_mesh() if effect == &"CLODS" else _create_soft_particle_mesh(0.24 if effect == &"ROOST" else 0.52)
+	particles.draw_pass_1 = _create_clod_mesh() if effect == &"CLODS" else _create_soft_particle_mesh(0.28 if effect == &"ROOST" else 0.58)
 	particles.emitting = false
 	return particles
 
 
 func _create_soft_particle_mesh(size: float) -> QuadMesh:
+	var small := size < 0.35
+	if small and _shared_soft_quad_small != null:
+		return _shared_soft_quad_small
+	if not small and _shared_soft_quad_large != null:
+		return _shared_soft_quad_large
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE * size
 	var material := StandardMaterial3D.new()
@@ -1283,10 +1405,16 @@ func _create_soft_particle_mesh(size: float) -> QuadMesh:
 	material.albedo_texture = _get_soft_particle_texture()
 	material.roughness = 1.0
 	quad.material = material
+	if small:
+		_shared_soft_quad_small = quad
+	else:
+		_shared_soft_quad_large = quad
 	return quad
 
 
 func _create_clod_mesh() -> SphereMesh:
+	if _shared_clod_mesh != null:
+		return _shared_clod_mesh
 	var clod := SphereMesh.new()
 	clod.radius = 0.075
 	clod.height = 0.12
@@ -1297,21 +1425,120 @@ func _create_clod_mesh() -> SphereMesh:
 	material.albedo_color = Color.WHITE
 	material.roughness = 1.0
 	clod.material = material
-	return clod
+	_shared_clod_mesh = clod
+	return _shared_clod_mesh
 
 
 func _get_soft_particle_texture() -> Texture2D:
-	if _soft_particle_texture != null:
-		return _soft_particle_texture
-	var image := Image.create(16, 16, false, Image.FORMAT_RGBA8)
-	for y: int in 16:
-		for x: int in 16:
-			var uv := (Vector2(float(x), float(y)) + Vector2(0.5, 0.5)) / 16.0
+	if _shared_soft_particle_texture != null:
+		return _shared_soft_particle_texture
+	var image := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	for y: int in 32:
+		for x: int in 32:
+			var uv := (Vector2(float(x), float(y)) + Vector2(0.5, 0.5)) / 32.0
 			var distance_from_center := (uv - Vector2(0.5, 0.5)).length() * 2.0
-			var alpha := pow(clampf(1.0 - distance_from_center, 0.0, 1.0), 1.7)
-			image.set_pixel(x, y, Color(1.0, 1.0, 1.0, alpha))
-	_soft_particle_texture = ImageTexture.create_from_image(image)
-	return _soft_particle_texture
+			var core := pow(clampf(1.0 - distance_from_center, 0.0, 1.0), 1.55)
+			image.set_pixel(x, y, Color(1.0, 1.0, 1.0, core))
+	_shared_soft_particle_texture = ImageTexture.create_from_image(image)
+	return _shared_soft_particle_texture
+
+
+func _build_hero_lighting_and_shadow() -> void:
+	_brake_light_material = StandardMaterial3D.new()
+	_brake_light_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_brake_light_material.albedo_color = Color(0.95, 0.12, 0.08) * 0.9
+	var brake_mesh := BoxMesh.new()
+	brake_mesh.size = Vector3(0.19, 0.028, 0.036)
+	brake_mesh.material = _brake_light_material
+	var brake_bar := MeshInstance3D.new()
+	brake_bar.name = "RearTailBrakeLight"
+	brake_bar.mesh = brake_mesh
+	brake_bar.position = Vector3(0.0, 0.705, 1.135)
+	brake_bar.rotation = Vector3(0.16, 0.0, 0.0)
+	brake_bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(brake_bar)
+
+	_afterburner_material = StandardMaterial3D.new()
+	_afterburner_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_afterburner_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_afterburner_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_afterburner_material.albedo_color = Color(0.45, 0.92, 1.0, 0.0)
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.068
+	cone.bottom_radius = 0.012
+	cone.height = 0.56
+	cone.radial_segments = 10
+	cone.material = _afterburner_material
+	_afterburner_cone = MeshInstance3D.new()
+	_afterburner_cone.name = "ExhaustAfterburner"
+	_afterburner_cone.mesh = cone
+	_afterburner_cone.position = Vector3(-0.31, 0.45, 1.12)
+	_afterburner_cone.rotation = Vector3(-PI * 0.5, 0.0, 0.0)
+	_afterburner_cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_afterburner_cone.visible = false
+	add_child(_afterburner_cone)
+
+	_contact_shadow_material = StandardMaterial3D.new()
+	_contact_shadow_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_contact_shadow_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_contact_shadow_material.albedo_texture = _get_soft_particle_texture()
+	_contact_shadow_material.albedo_color = Color(0.02, 0.02, 0.03, 0.42)
+	var shadow_quad := QuadMesh.new()
+	shadow_quad.size = Vector2(1.05, 2.35)
+	shadow_quad.material = _contact_shadow_material
+	_contact_shadow = MeshInstance3D.new()
+	_contact_shadow.name = "ContactBlobShadow"
+	_contact_shadow.mesh = shadow_quad
+	_contact_shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_contact_shadow.top_level = true
+	_contact_shadow.visible = false
+	add_child(_contact_shadow)
+
+
+func _update_hero_lighting_and_shadow(
+	speed_mps: float,
+	lean: float,
+	boosting: bool,
+	rear_contact_valid: bool,
+	rear_contact_point: Vector3,
+	rear_contact_normal: Vector3,
+	delta: float
+) -> void:
+	var safe_delta := maxf(delta, 0.0001)
+	var decel := (_previous_pose_speed - speed_mps) / safe_delta
+	_previous_pose_speed = speed_mps
+	if _brake_light_material != null:
+		var braking := (decel > 2.2 and speed_mps > 0.6) or lean < -0.45
+		var glow_mult := 2.45 if braking else (1.55 if boosting else 0.88)
+		var base_col := Color(1.0, 0.18, 0.10) if braking else (Color(0.38, 0.88, 1.0) if boosting else Color(0.92, 0.10, 0.08))
+		_brake_light_material.albedo_color = base_col * glow_mult
+
+	if _afterburner_cone != null and _afterburner_material != null:
+		_afterburner_cone.visible = boosting
+		if boosting:
+			_afterburner_phase = fposmod(_afterburner_phase + safe_delta * 46.0, TAU)
+			var pulse := 0.84 + sin(_afterburner_phase) * 0.22
+			_afterburner_cone.scale = Vector3(pulse, 0.88 + cos(_afterburner_phase * 1.7) * 0.24, pulse)
+			_afterburner_material.albedo_color = Color(0.52 * 1.7, 0.94 * 1.7, 1.0 * 1.7, 0.78)
+
+	if _contact_shadow != null and _contact_shadow_material != null:
+		if rear_contact_valid:
+			var safe_n := rear_contact_normal.normalized() if rear_contact_normal.length_squared() > 0.2 else Vector3.UP
+			var fwd := -global_transform.basis.z.slide(safe_n)
+			if fwd.length_squared() < 0.05:
+				fwd = Vector3.FORWARD.slide(safe_n)
+			fwd = fwd.normalized()
+			var right := fwd.cross(safe_n).normalized()
+			# QuadMesh faces +Z; align +Z with ground normal so it lies flush on slopes.
+			var basis := Basis(right, fwd, safe_n).orthonormalized()
+			var center_pt := rear_contact_point + fwd * 0.42 + safe_n * 0.028
+			_contact_shadow.global_transform = Transform3D(basis, center_pt)
+			var clearance := clampf(global_position.y - rear_contact_point.y - 0.35, 0.0, 1.8)
+			var fade := 1.0 - clampf(clearance / 1.8, 0.0, 0.75)
+			_contact_shadow_material.albedo_color = Color(0.02, 0.018, 0.025, 0.42 * fade)
+			_contact_shadow.visible = true
+		else:
+			_contact_shadow.visible = false
 
 
 func _set_dirt_emitter_transform(point: Vector3, normal: Vector3, forward: Vector3) -> void:
@@ -1381,39 +1608,52 @@ func _create_boost_emitter(one_shot: bool) -> GPUParticles3D:
 	process_material.gravity = Vector3(0.0, 0.35, 0.0)
 	process_material.scale_min = 0.06
 	process_material.scale_max = 0.18
-	var gradient := Gradient.new()
-	gradient.set_color(0, Color(0.34, 0.84, 1.0, 0.9))
-	gradient.add_point(0.55, Color(1.0, 0.58, 0.12, 0.62))
-	gradient.set_color(gradient.get_point_count() - 1, Color(1.0, 0.3, 0.05, 0.0))
-	var ramp := GradientTexture1D.new()
-	ramp.gradient = gradient
-	process_material.color_ramp = ramp
+	if _shared_boost_ramp == null:
+		var gradient := Gradient.new()
+		gradient.set_color(0, Color(0.34, 0.84, 1.0, 0.9))
+		gradient.add_point(0.55, Color(1.0, 0.58, 0.12, 0.62))
+		gradient.set_color(gradient.get_point_count() - 1, Color(1.0, 0.3, 0.05, 0.0))
+		var ramp := GradientTexture1D.new()
+		ramp.gradient = gradient
+		_shared_boost_ramp = ramp
+	process_material.color_ramp = _shared_boost_ramp
 	particles.process_material = process_material
-	var streak := BoxMesh.new()
-	streak.size = Vector3(0.045, 0.045, 0.72)
-	var streak_material := StandardMaterial3D.new()
-	streak_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	streak_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	streak_material.albedo_color = Color(0.34, 0.84, 1.0, 0.76)
-	streak.material = streak_material
-	particles.draw_pass_1 = streak
+	if _shared_boost_streak_mesh == null:
+		var streak := BoxMesh.new()
+		streak.size = Vector3(0.045, 0.045, 0.72)
+		var streak_material := StandardMaterial3D.new()
+		streak_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		streak_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		streak_material.albedo_color = Color(0.45 * 1.6, 0.92 * 1.6, 1.0 * 1.6, 0.84)
+		streak.material = streak_material
+		_shared_boost_streak_mesh = streak
+	particles.draw_pass_1 = _shared_boost_streak_mesh
 	particles.emitting = false
 	return particles
 
 
 func _build_skid_pool() -> void:
-	var material := StandardMaterial3D.new()
-	material.albedo_color = Color(0.055, 0.045, 0.04, 0.62)
-	material.roughness = 1.0
-	for index: int in 36:
+	if _shared_skid_material == null:
+		var material := StandardMaterial3D.new()
+		material.albedo_color = Color(0.055, 0.045, 0.04, 0.62)
+		material.roughness = 1.0
+		_shared_skid_material = material
+	if _shared_skid_mesh == null:
 		var strip := BoxMesh.new()
 		strip.size = Vector3(0.18, 0.012, 1.15)
+		_shared_skid_mesh = strip
+	_skid_pool_root = Node3D.new()
+	_skid_pool_root.name = "SkidMarkPool"
+	_skid_pool_root.top_level = true
+	add_child(_skid_pool_root)
+	for index: int in 36:
 		var mark := MeshInstance3D.new()
 		mark.name = "SkidMark%02d" % index
-		mark.mesh = strip
-		mark.material_override = material
+		mark.mesh = _shared_skid_mesh
+		mark.material_override = _shared_skid_material
+		mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mark.visible = false
-		get_tree().current_scene.add_child.call_deferred(mark)
+		_skid_pool_root.add_child(mark)
 		_skid_marks.append(mark)
 
 
@@ -1552,10 +1792,12 @@ func _update_rider_limbs(steer: float, lean: float, boosting: bool) -> void:
 	var attack := 0.065 if boosting else 0.0
 	var lean_shift := clampf(lean, -1.0, 1.0) * 0.035
 	var torso_transform := _rider_torso_root.transform
-	var left_hand := _rider_root.to_local(_left_grip_anchor.global_position)
-	var right_hand := _rider_root.to_local(_right_grip_anchor.global_position)
-	var left_foot := _rider_root.to_local(_left_foot_anchor.global_position)
-	var right_foot := _rider_root.to_local(_right_foot_anchor.global_position)
+	var inv_rider_transform := _rider_root.transform.affine_inverse()
+	var front_transform := _front_assembly.transform
+	var left_hand := inv_rider_transform * (front_transform * _left_grip_anchor.position)
+	var right_hand := inv_rider_transform * (front_transform * _right_grip_anchor.position)
+	var left_foot := inv_rider_transform * _left_foot_anchor.position
+	var right_foot := inv_rider_transform * _right_foot_anchor.position
 	var neutral_left_hand := left_hand
 	var neutral_right_hand := right_hand
 	var neutral_left_foot := left_foot
@@ -1588,19 +1830,14 @@ func _update_rider_limbs(steer: float, lean: float, boosting: bool) -> void:
 	_glove_multimesh.set_instance_transform(0, _segment_transform(left_hand + Vector3(-0.045, 0.0, 0.0), left_hand + Vector3(0.035, 0.0, 0.0), 0.1))
 	_glove_multimesh.set_instance_transform(1, _segment_transform(right_hand + Vector3(-0.035, 0.0, 0.0), right_hand + Vector3(0.045, 0.0, 0.0), 0.1))
 
-	_trick_limb_targets = {
-		&"pose_id": _active_trick_pose,
-		&"blend": _trick_pose_blend,
-		&"strength": _trick_pose_strength,
-		&"left_hand": left_hand,
-		&"right_hand": right_hand,
-		&"left_foot": left_foot,
-		&"right_foot": right_foot,
-		&"left_hand_displacement": left_hand.distance_to(neutral_left_hand),
-		&"right_hand_displacement": right_hand.distance_to(neutral_right_hand),
-		&"left_foot_displacement": left_foot.distance_to(neutral_left_foot),
-		&"right_foot_displacement": right_foot.distance_to(neutral_right_foot),
-	}
+	_limb_left_hand = left_hand
+	_limb_right_hand = right_hand
+	_limb_left_foot = left_foot
+	_limb_right_foot = right_foot
+	_neutral_left_hand = neutral_left_hand
+	_neutral_right_hand = neutral_right_hand
+	_neutral_left_foot = neutral_left_foot
+	_neutral_right_foot = neutral_right_foot
 	var left_hip := torso_transform * Vector3(-0.19, 0.76 - attack * 0.45, 0.3 + attack * 0.3)
 	var right_hip := torso_transform * Vector3(0.19, 0.76 - attack * 0.45, 0.3 + attack * 0.3)
 	var left_knee := left_hip.lerp(left_foot, 0.52) + Vector3(-0.105, -0.025, -0.055)
@@ -1618,7 +1855,19 @@ func _update_rider_limbs(steer: float, lean: float, boosting: bool) -> void:
 
 
 func get_trick_animation_snapshot() -> Dictionary:
-	return _trick_limb_targets.duplicate(true)
+	return {
+		&"pose_id": _active_trick_pose,
+		&"blend": _trick_pose_blend,
+		&"strength": _trick_pose_strength,
+		&"left_hand": _limb_left_hand,
+		&"right_hand": _limb_right_hand,
+		&"left_foot": _limb_left_foot,
+		&"right_foot": _limb_right_foot,
+		&"left_hand_displacement": _limb_left_hand.distance_to(_neutral_left_hand),
+		&"right_hand_displacement": _limb_right_hand.distance_to(_neutral_right_hand),
+		&"left_foot_displacement": _limb_left_foot.distance_to(_neutral_left_foot),
+		&"right_foot_displacement": _limb_right_foot.distance_to(_neutral_right_foot),
+	}
 
 
 func _update_trick_pose_state(trick_pose: Dictionary, delta: float) -> void:
@@ -1786,25 +2035,23 @@ func _batch_torus(
 
 
 func _commit_mesh_batch(batch_name: String, parts: Dictionary, parent: Node3D) -> void:
+	if pack_variant:
+		_commit_pack_mesh_batch(batch_name, parts, parent)
+		return
 	for material_variant: Variant in parts:
 		var material_key := StringName(material_variant)
-		var cache_key := "%s:%s" % [batch_name, String(material_key)]
-		var combined_mesh: ArrayMesh = _shared_pack_meshes.get(cache_key) as ArrayMesh if pack_variant else null
-		if combined_mesh == null:
-			var surface_tool := SurfaceTool.new()
-			surface_tool.begin(Mesh.PRIMITIVE_TRIANGLES)
-			var material_parts: Array = parts[material_variant]
-			for part_variant: Variant in material_parts:
-				var part: Dictionary = part_variant
-				var source_mesh := part.get(&"mesh") as Mesh
-				var part_transform: Transform3D = part.get(&"transform", Transform3D.IDENTITY)
-				if source_mesh == null:
-					continue
-				for surface_index: int in source_mesh.get_surface_count():
-					surface_tool.append_from(source_mesh, surface_index, part_transform)
-			combined_mesh = surface_tool.commit()
-			if pack_variant and combined_mesh != null:
-				_shared_pack_meshes[cache_key] = combined_mesh
+		var surface_tool := SurfaceTool.new()
+		surface_tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var material_parts: Array = parts[material_variant]
+		for part_variant: Variant in material_parts:
+			var part: Dictionary = part_variant
+			var source_mesh := part.get(&"mesh") as Mesh
+			var part_transform: Transform3D = part.get(&"transform", Transform3D.IDENTITY)
+			if source_mesh == null:
+				continue
+			for surface_index: int in source_mesh.get_surface_count():
+				surface_tool.append_from(source_mesh, surface_index, part_transform)
+		var combined_mesh := surface_tool.commit()
 		if combined_mesh == null or combined_mesh.get_surface_count() == 0:
 			continue
 		var instance := MeshInstance3D.new()
@@ -1812,6 +2059,109 @@ func _commit_mesh_batch(batch_name: String, parts: Dictionary, parent: Node3D) -
 		instance.mesh = combined_mesh
 		instance.material_override = _materials.get(material_key) as Material
 		parent.add_child(instance)
+
+
+func _commit_pack_mesh_batch(batch_name: String, parts: Dictionary, parent: Node3D) -> void:
+	if _shared_pack_vertex_material == null:
+		var vmat := StandardMaterial3D.new()
+		vmat.vertex_color_use_as_albedo = true
+		vmat.roughness = 0.46
+		vmat.metallic = 0.18
+		_shared_pack_vertex_material = vmat
+	var has_neutral := false
+	for material_variant: Variant in parts:
+		var material_key := StringName(material_variant)
+		if material_key in [&"red", &"jersey", &"helmet"]:
+			var cache_key := "%s:%s" % [batch_name, String(material_key)]
+			var dyn_mesh := _shared_pack_meshes.get(cache_key) as ArrayMesh
+			if dyn_mesh == null:
+				var surface_tool := SurfaceTool.new()
+				surface_tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+				for part_variant: Variant in parts[material_variant] as Array:
+					var part: Dictionary = part_variant
+					var source_mesh := part.get(&"mesh") as Mesh
+					var part_transform: Transform3D = part.get(&"transform", Transform3D.IDENTITY)
+					if source_mesh == null:
+						continue
+					for surface_index: int in source_mesh.get_surface_count():
+						surface_tool.append_from(source_mesh, surface_index, part_transform)
+				dyn_mesh = surface_tool.commit()
+				if dyn_mesh != null:
+					_shared_pack_meshes[cache_key] = dyn_mesh
+			if dyn_mesh != null and dyn_mesh.get_surface_count() > 0:
+				var dyn_inst := MeshInstance3D.new()
+				dyn_inst.name = "%s_%s" % [batch_name, String(material_key)]
+				dyn_inst.mesh = dyn_mesh
+				dyn_inst.material_override = _materials.get(material_key) as Material
+				parent.add_child(dyn_inst)
+		else:
+			has_neutral = true
+	if not has_neutral:
+		return
+	var neutral_cache_key := "%s:pack_neutral" % batch_name
+	var neutral_mesh := _shared_pack_meshes.get(neutral_cache_key) as ArrayMesh
+	if neutral_mesh == null:
+		var merged_verts := PackedVector3Array()
+		var merged_norms := PackedVector3Array()
+		var merged_cols := PackedColorArray()
+		var merged_indices := PackedInt32Array()
+		for material_variant: Variant in parts:
+			var material_key := StringName(material_variant)
+			if material_key in [&"red", &"jersey", &"helmet"]:
+				continue
+			var mat := _materials.get(material_key) as StandardMaterial3D
+			var part_color := mat.albedo_color if mat != null else Color.WHITE
+			for part_variant: Variant in parts[material_variant] as Array:
+				var part: Dictionary = part_variant
+				var source_mesh := part.get(&"mesh") as Mesh
+				var part_transform: Transform3D = part.get(&"transform", Transform3D.IDENTITY)
+				if source_mesh == null:
+					continue
+				var normal_basis := part_transform.basis.inverse().transposed()
+				for surface_index: int in source_mesh.get_surface_count():
+					var arrays := source_mesh.surface_get_arrays(surface_index)
+					var src_verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+					if src_verts.is_empty():
+						continue
+					var src_norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+					var src_idx: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+					var base_v := merged_verts.size()
+					var v_count := src_verts.size()
+					merged_verts.resize(base_v + v_count)
+					merged_norms.resize(base_v + v_count)
+					merged_cols.resize(base_v + v_count)
+					for v_i: int in v_count:
+						merged_verts[base_v + v_i] = part_transform * src_verts[v_i]
+						var n := src_norms[v_i] if v_i < src_norms.size() else Vector3.UP
+						merged_norms[base_v + v_i] = (normal_basis * n).normalized()
+						merged_cols[base_v + v_i] = part_color
+					if src_idx.is_empty():
+						var base_i := merged_indices.size()
+						merged_indices.resize(base_i + v_count)
+						for i_k: int in v_count:
+							merged_indices[base_i + i_k] = base_v + i_k
+					else:
+						var base_i := merged_indices.size()
+						var idx_count := src_idx.size()
+						merged_indices.resize(base_i + idx_count)
+						for i_k: int in idx_count:
+							merged_indices[base_i + i_k] = base_v + src_idx[i_k]
+		if not merged_verts.is_empty():
+			var out_arrays: Array = []
+			out_arrays.resize(Mesh.ARRAY_MAX)
+			out_arrays[Mesh.ARRAY_VERTEX] = merged_verts
+			out_arrays[Mesh.ARRAY_NORMAL] = merged_norms
+			out_arrays[Mesh.ARRAY_COLOR] = merged_cols
+			out_arrays[Mesh.ARRAY_INDEX] = merged_indices
+			neutral_mesh = ArrayMesh.new()
+			neutral_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out_arrays)
+			_shared_pack_meshes[neutral_cache_key] = neutral_mesh
+	if neutral_mesh != null and neutral_mesh.get_surface_count() > 0:
+		var neutral_inst := MeshInstance3D.new()
+		neutral_inst.name = "%s_neutral" % batch_name
+		neutral_inst.mesh = neutral_mesh
+		neutral_inst.material_override = _shared_pack_vertex_material
+		parent.add_child(neutral_inst)
 
 
 func _add_box(
