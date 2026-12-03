@@ -11,9 +11,10 @@ const WEB_GAME_TEXT_STATE := preload("res://common/web_game_text_state.gd")
 const BIKE_CONDITION_FEEDBACK := preload("res://features/race/bike_condition_feedback.gd")
 const RIDER_DEBRIEF_SCRIPT := preload("res://features/race/rider_debrief.gd")
 const SPONSOR_TRACKSIDE_PRESENTER := preload("res://features/presentation/sponsor_trackside_presenter.gd")
-const QUARRY_SCENE := preload("res://levels/quarry/quarry.tscn")
-const PINE_RIDGE_SCENE := preload("res://levels/pine_ridge/pine_ridge.tscn")
-const MESA_MX_SCENE := preload("res://levels/mesa_mx/mesa_mx.tscn")
+const SPEED_SENSE_FX_SCRIPT := preload("res://features/presentation/speed_sense_fx.gd")
+const QUARRY_SCENE_PATH := "res://levels/quarry/quarry.tscn"
+const PINE_RIDGE_SCENE_PATH := "res://levels/pine_ridge/pine_ridge.tscn"
+const MESA_MX_SCENE_PATH := "res://levels/mesa_mx/mesa_mx.tscn"
 const GARAGE_COMPOSITION_OFFSET_METERS: float = 2.35
 const OPPONENT_BUILD_MATCH_WEIGHT: float = 0.65
 const OPPONENT_BUILD_MATCH_MIN: float = 0.94
@@ -69,6 +70,9 @@ var _test_ride_bike_id: StringName = &""
 var _test_ride_bike_name: String = ""
 var _test_ride_build: Dictionary = {}
 var _sponsor_trackside: SponsorTracksidePresenter
+var _speed_sense_fx: SpeedSenseFx
+var _loaded_track_scenes: Dictionary = {}
+var _requested_track_prefetches: Dictionary = {}
 
 
 func _ready() -> void:
@@ -107,6 +111,9 @@ func _ready() -> void:
 	# Keep authored decoration outside LevelRoot. That container deliberately
 	# owns exactly one streamed authoritative district at a time.
 	add_child(_sponsor_trackside)
+	_speed_sense_fx = SPEED_SENSE_FX_SCRIPT.new()
+	_speed_sense_fx.name = "SpeedSenseFx"
+	add_child(_speed_sense_fx)
 	# The garage is a fully covered front end, so constructing a complete district
 	# here only delays first interaction. Seed route-dependent systems from catalog
 	# data and stream the selected district after the ride transition has covered.
@@ -157,6 +164,7 @@ func _ready() -> void:
 	)
 	_race_services.initialize(_race, _bike, _camera, _hud)
 	_race_services.set_riding_camera_active(false)
+	_speed_sense_fx.initialize(_bike, _camera, _race_services, _garage)
 	_race_services.leaderboard_updated.connect(_hud.update_leaderboard_result)
 	_race_services.hotseat_state_changed.connect(_on_hotseat_state_changed)
 	_race_services.custom_tour_state_changed.connect(_on_custom_tour_state_changed)
@@ -196,6 +204,7 @@ func _ready() -> void:
 		_hud.visible = false
 		_garage.show_garage()
 		_refresh_touch_context()
+		_queue_track_prefetch.call_deferred(_preview_track_for_activity(_current_activity))
 	if "--runtime-benchmark" in OS.get_cmdline_user_args():
 		var benchmark: Node = load("res://features/diagnostics/runtime_work_benchmark.gd").new()
 		benchmark.subject = self
@@ -213,6 +222,7 @@ func _on_race_conditions_changed(snapshot: Dictionary) -> void:
 
 func _exit_tree() -> void:
 	ProceduralSurfaceTexture.clear_cache()
+	ShaderWarmup.clear_cache()
 
 
 func _on_profile_meta_progress_changed(_snapshot: Dictionary) -> void:
@@ -228,7 +238,7 @@ func _process(delta: float) -> void:
 	if _web_game_text_publish_time > 0.0:
 		return
 	_web_game_text_publish_time = 0.10
-	WebPlatform.publish_game_text_state(get_web_game_text_state_snapshot())
+	WebPlatform.publish_owned_game_text_state(get_web_game_text_state_snapshot())
 
 
 func get_web_game_text_state_snapshot() -> Dictionary:
@@ -457,6 +467,8 @@ func _on_ride_requested(setup: StringName, activity: StringName) -> void:
 	_stop_all_activities()
 	_camera.set_composition_offset_right(0.0)
 	_race_services.set_riding_camera_active(true)
+	if is_instance_valid(_speed_sense_fx):
+		_speed_sense_fx.set_riding_active(true)
 	# Garage actions can advance or roll over a season while this scene remains
 	# alive; resolve the newly persisted services before deriving session rules.
 	_refresh_career_services()
@@ -568,6 +580,12 @@ func _on_ride_requested(setup: StringName, activity: StringName) -> void:
 	_camera.snap_to_target()
 	_hud.visible = true
 	if not skip_transition:
+		await ShaderWarmup.warm_scene_for_camera(
+			self,
+			get_viewport().get_camera_3d(),
+			[_active_level, _bike, _ghost, _race, _sponsor_trackside, _atmosphere],
+			_smoke_test_enabled
+		)
 		await _transition.reveal()
 	_finish_profiled_activity_phase(&"camera_and_reveal", phase_begin_usec, profile_activity)
 	_transitioning = false
@@ -627,6 +645,14 @@ func _on_custom_tour_state_changed(_snapshot: Dictionary) -> void:
 
 
 func _on_garage_event_selection_changed(activity: StringName) -> void:
+	var preview_track := _preview_track_for_activity(activity)
+	_queue_track_prefetch(preview_track)
+	if (
+		not _smoke_test_enabled
+		and is_instance_valid(_gameplay_audio)
+		and RaceEventCatalog.has_event(activity)
+	):
+		_gameplay_audio.begin_arrangement_prepare(activity, preview_track)
 	if not is_instance_valid(_touch_controls) or not _touch_controls.has_method(&"set_garage_continue_label"):
 		return
 	var continue_label := "CONTINUE"
@@ -723,6 +749,8 @@ func _return_to_garage() -> void:
 	_touch_results_visible = false
 	_camera.set_composition_offset_right(GARAGE_COMPOSITION_OFFSET_METERS)
 	_race_services.set_riding_camera_active(false)
+	if is_instance_valid(_speed_sense_fx):
+		_speed_sense_fx.set_riding_active(false)
 	_camera.snap_to_target()
 	_garage.update_competition_context(
 		_current_activity, _ghost.best_time_usec, _active_competition_id()
@@ -965,48 +993,87 @@ func _build_garage_backdrop(initial_route: PackedVector3Array) -> void:
 	var world_environment := WorldEnvironment.new()
 	world_environment.name = "GarageWorldEnvironment"
 	var environment := Environment.new()
-	# A flat preview background avoids allocating a second radiance cubemap that
-	# would be discarded moments later when the full district environment arrives.
-	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color("284858")
-	environment.background_energy_multiplier = 0.72
-	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color("8092a2")
-	# The garage card darkens the 3D view heavily; a modest preview-only lift keeps
-	# the bike silhouette and warm dirt recognizable without reducing UI contrast.
-	environment.ambient_light_energy = 0.9
-	environment.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+	var sky := Sky.new()
+	var sky_material := ProceduralSkyMaterial.new()
+	sky_material.sky_top_color = Color("0b2848")
+	sky_material.sky_horizon_color = Color("e88652")
+	sky_material.ground_bottom_color = Color("261814")
+	sky_material.ground_horizon_color = Color("8c4932")
+	sky_material.sky_curve = 0.12
+	sky_material.ground_curve = 0.09
+	sky_material.sky_energy_multiplier = 1.04
+	sky_material.sun_angle_max = 24.0
+	sky_material.sun_curve = 0.06
+	sky.sky_material = sky_material
+	environment.background_mode = Environment.BG_SKY
+	environment.sky = sky
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	environment.ambient_light_color = Color("6b7f92")
+	environment.ambient_light_sky_contribution = 0.34
+	environment.ambient_light_energy = 0.72
+	environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	environment.tonemap_exposure = 1.05
+	environment.tonemap_white = 4.2
+	environment.glow_enabled = true
+	environment.glow_intensity = 0.48
+	environment.glow_strength = 0.9
+	environment.glow_bloom = 0.05
+	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	environment.glow_hdr_threshold = 0.86
+	environment.adjustment_enabled = true
+	environment.adjustment_contrast = 1.08
+	environment.adjustment_saturation = 1.15
 	environment.fog_enabled = true
-	environment.fog_light_color = Color("879ba5")
-	environment.fog_light_energy = 0.38
-	environment.fog_density = 0.0028
+	environment.fog_light_color = Color("cf875e")
+	environment.fog_light_energy = 0.28
+	environment.fog_density = 0.0014
+	environment.fog_sky_affect = 0.22
 	world_environment.environment = environment
 	_garage_backdrop.add_child(world_environment)
 
 	var sun := DirectionalLight3D.new()
 	sun.name = "GarageSun"
-	sun.rotation_degrees = Vector3(-52.0, -34.0, 0.0)
-	sun.light_color = Color("ffd09b")
-	sun.light_energy = 1.28
+	sun.rotation_degrees = Vector3(-28.0, -46.0, 0.0)
+	sun.light_color = Color("ffc685")
+	sun.light_energy = 1.42
+	sun.light_specular = 0.78
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 120.0
+	sun.shadow_bias = 0.03
+	sun.directional_shadow_max_distance = 90.0
 	_garage_backdrop.add_child(sun)
 
 	var fill := DirectionalLight3D.new()
 	fill.name = "GarageSkyFill"
-	fill.rotation_degrees = Vector3(42.0, 140.0, 0.0)
-	fill.light_color = Color("6d91b3")
-	fill.light_energy = 0.58
+	fill.rotation_degrees = Vector3(36.0, 142.0, 0.0)
+	fill.light_color = Color("5686b8")
+	fill.light_energy = 0.46
+	fill.light_specular = 0.25
 	fill.shadow_enabled = false
 	_garage_backdrop.add_child(fill)
 
 	var spawn := CourseCatalog.get_spawn_transform(CourseCatalog.QUARRY_ID, initial_route)
+	var key_spot := OmniLight3D.new()
+	key_spot.name = "GarageHeroKeyLight"
+	key_spot.position = spawn.origin + spawn.basis.x * 1.8 + Vector3.UP * 2.6 - spawn.basis.z * 1.4
+	key_spot.light_color = Color("ffdfb8")
+	key_spot.light_energy = 0.85
+	key_spot.omni_range = 7.5
+	key_spot.shadow_enabled = false
+	_garage_backdrop.add_child(key_spot)
+
 	var ground_mesh := BoxMesh.new()
-	ground_mesh.size = Vector3(120.0, 1.0, 120.0)
+	ground_mesh.size = Vector3(140.0, 1.0, 140.0)
 	var ground_material := StandardMaterial3D.new()
-	ground_material.albedo_color = Color("725744")
-	ground_material.roughness = 1.0
+	ground_material.albedo_color = Color("6b4d3b")
+	ground_material.roughness = 0.94
+	if ResourceLoader.exists("res://assets/generated/quarry_surfaces/track_albedo.res"):
+		ProceduralSurfaceTexture.apply_texture_set(ground_material, {
+			&"albedo": load("res://assets/generated/quarry_surfaces/track_albedo.res"),
+			&"normal": load("res://assets/generated/quarry_surfaces/track_normal.res"),
+			&"roughness": load("res://assets/generated/quarry_surfaces/track_roughness.res"),
+		}, 18.0)
+		ground_material.albedo_color = Color("c9a489")
 	ground_mesh.material = ground_material
 	var ground := MeshInstance3D.new()
 	ground.name = "GarageDirtPreview"
@@ -1014,6 +1081,45 @@ func _build_garage_backdrop(initial_route: PackedVector3Array) -> void:
 	ground.position = spawn.origin - Vector3.UP * 0.75
 	ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_garage_backdrop.add_child(ground)
+
+	# Frame the hero bike in the right-hand showcase column with a paddock gantry.
+	var gantry := Node3D.new()
+	gantry.name = "GaragePaddockArch"
+	gantry.transform = Transform3D(spawn.basis, spawn.origin - spawn.basis.z * 3.6 - Vector3.UP * 0.25)
+	_garage_backdrop.add_child(gantry)
+	var metal_mat := StandardMaterial3D.new()
+	metal_mat.albedo_color = Color("262d34")
+	metal_mat.metallic = 0.72
+	metal_mat.roughness = 0.34
+	var post_mesh := BoxMesh.new()
+	post_mesh.size = Vector3(0.24, 3.6, 0.24)
+	post_mesh.material = metal_mat
+	for side: float in [-3.4, 3.4]:
+		var post := MeshInstance3D.new()
+		post.mesh = post_mesh
+		post.position = Vector3(side, 1.8, 0.0)
+		gantry.add_child(post)
+	var beam_mesh := BoxMesh.new()
+	beam_mesh.size = Vector3(7.2, 0.32, 0.34)
+	beam_mesh.material = metal_mat
+	var beam := MeshInstance3D.new()
+	beam.mesh = beam_mesh
+	beam.position = Vector3(0.0, 3.55, 0.0)
+	gantry.add_child(beam)
+	var led_mat := StandardMaterial3D.new()
+	led_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	led_mat.albedo_color = Color(1.0, 0.72, 0.28) * 1.45
+	var led_mesh := BoxMesh.new()
+	led_mesh.size = Vector3(6.4, 0.07, 0.38)
+	led_mesh.material = led_mat
+	var led := MeshInstance3D.new()
+	led.mesh = led_mesh
+	led.position = Vector3(0.0, 3.36, 0.0)
+	led.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	gantry.add_child(led)
+	preload("res://features/environment/district_lighting.gd").build_horizon_vista(
+		_garage_backdrop, &"QUARRY", spawn.origin
+	)
 
 
 func _clear_garage_backdrop() -> void:
@@ -1025,12 +1131,62 @@ func _clear_garage_backdrop() -> void:
 	_garage_backdrop = null
 
 
-func _track_scene(track_id: StringName) -> PackedScene:
+func _track_scene_path(track_id: StringName) -> String:
 	if track_id == CourseCatalog.PINE_ID:
-		return PINE_RIDGE_SCENE
+		return PINE_RIDGE_SCENE_PATH
 	if track_id == CourseCatalog.MESA_MX_ID:
-		return MESA_MX_SCENE
-	return QUARRY_SCENE
+		return MESA_MX_SCENE_PATH
+	return QUARRY_SCENE_PATH
+
+
+func _preview_track_for_activity(activity: StringName) -> StringName:
+	if RaceEventCatalog.is_challenge_event(activity) and is_instance_valid(_race_services):
+		var challenge := (
+			_race_services.get_weekly_challenge()
+			if activity == &"WEEKLY_CHALLENGE"
+			else _race_services.get_daily_challenge()
+		)
+		var session := RaceEventCatalog.get_challenge_session_config(activity, challenge)
+		if session != null:
+			return session.track_id
+	if RaceEventCatalog.has_event(activity):
+		return RaceEventCatalog.get_track_id(activity)
+	return CourseCatalog.QUARRY_ID
+
+
+func _queue_track_prefetch(track_id: StringName) -> void:
+	if (
+		_smoke_test_enabled
+		or OS.has_feature("headless")
+		or DisplayServer.get_name().to_lower() == "headless"
+	):
+		return
+	var path := _track_scene_path(track_id)
+	if _loaded_track_scenes.has(path) or _requested_track_prefetches.has(path):
+		return
+	if ResourceLoader.load_threaded_request(path, "PackedScene") == OK:
+		_requested_track_prefetches[path] = true
+
+
+func _track_scene(track_id: StringName) -> PackedScene:
+	var path := _track_scene_path(track_id)
+	var cached := _loaded_track_scenes.get(path) as PackedScene
+	if cached != null:
+		return cached
+	var scene: PackedScene = null
+	if _requested_track_prefetches.has(path):
+		var status := ResourceLoader.load_threaded_get_status(path)
+		if (
+			status == ResourceLoader.THREAD_LOAD_IN_PROGRESS
+			or status == ResourceLoader.THREAD_LOAD_LOADED
+		):
+			scene = ResourceLoader.load_threaded_get(path) as PackedScene
+		_requested_track_prefetches.erase(path)
+	if scene == null:
+		scene = load(path) as PackedScene
+	if scene != null:
+		_loaded_track_scenes[path] = scene
+	return scene
 
 
 func _initialize_career_services() -> void:

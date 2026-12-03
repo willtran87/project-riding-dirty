@@ -42,6 +42,7 @@ var _elapsed_usec: int = 0
 var _run_clock: SimulationClock = SIMULATION_CLOCK_SCRIPT.new()
 var _countdown_remaining: float = 0.0
 var _last_countdown_value: int = -1
+var _countdown_snapshot_timer: float = 0.0
 var _spawn_transform: Transform3D = Transform3D.IDENTITY
 var _checkpoint_data: Array[Dictionary] = []
 var _gold_usec: int = 165_000_000
@@ -59,6 +60,12 @@ var _rival_target_usec: int = 190_000_000
 var _race_pack: RacePack
 var _track_evolution: TrackEvolution
 var _track_evolution_opponent_sample_remaining := 0.0
+var _track_evolution_player_sample: Dictionary = {
+	&"route_line_id": &"MAIN",
+	&"chainage": 0.0,
+	&"signed_lateral": 0.0,
+	&"speed_mps": 0.0,
+}
 var _session_config: RaceSessionConfig = RaceEventCatalog.get_session_config(&"CIRCUIT")
 var _current_lap: int = 1
 var _laps_completed: int = 0
@@ -126,13 +133,18 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	match state:
 		State.COUNTDOWN, State.STAGING:
+			var prev_phase := _phase_name()
 			_countdown_remaining -= delta
+			_countdown_snapshot_timer -= delta
 			_update_gate_launch_staging(delta)
 			var display_value := maxi(int(ceil(_countdown_remaining)), 0)
-			if display_value != _last_countdown_value:
+			var count_changed := display_value != _last_countdown_value
+			if count_changed:
 				_last_countdown_value = display_value
 				EventBus.race_countdown_changed.emit(display_value)
-			_emit_session_snapshot()
+			if count_changed or _phase_name() != prev_phase or _countdown_snapshot_timer <= 0.0 or _countdown_remaining <= 0.0:
+				_countdown_snapshot_timer = 0.05
+				_emit_session_snapshot()
 			if _countdown_remaining <= 0.0:
 				_start_race()
 		State.RACING:
@@ -1795,7 +1807,7 @@ func _update_integrity(delta: float) -> void:
 		return
 	var snapshot: Variant = _integrity_tracker.call(&"update", delta, bike.global_transform, bike.linear_velocity, _current_lap, true)
 	if snapshot is Dictionary:
-		_integrity_snapshot = (snapshot as Dictionary).duplicate(true)
+		_integrity_snapshot = snapshot as Dictionary
 		bike.set_course_racecraft_context(_build_course_racecraft_context(_integrity_snapshot))
 		_player_penalty_usec = maxi(_player_penalty_usec, int(_integrity_snapshot.get(&"penalty_usec", 0)))
 		integrity_updated.emit(_integrity_snapshot.duplicate(true))
@@ -1825,14 +1837,16 @@ func _update_integrity(delta: float) -> void:
 func _update_track_evolution(delta: float) -> void:
 	if not is_instance_valid(_track_evolution) or bike == null:
 		return
-	var player_sample := _integrity_snapshot.duplicate(true)
-	player_sample[&"speed_mps"] = bike.get_speed_mps()
+	_track_evolution_player_sample[&"route_line_id"] = _integrity_snapshot.get(&"route_line_id", &"MAIN")
+	_track_evolution_player_sample[&"chainage"] = _integrity_snapshot.get(&"chainage", 0.0)
+	_track_evolution_player_sample[&"signed_lateral"] = _integrity_snapshot.get(&"signed_lateral", 0.0)
+	_track_evolution_player_sample[&"speed_mps"] = bike.get_speed_mps()
 	var opponent_samples: Array[Dictionary] = []
 	_track_evolution_opponent_sample_remaining -= maxf(delta, 0.0)
 	if _track_evolution_opponent_sample_remaining <= 0.0 and _race_pack != null:
 		opponent_samples = _race_pack.get_racer_snapshots()
 		_track_evolution_opponent_sample_remaining = 0.20
-	_track_evolution.advance(delta, player_sample, opponent_samples)
+	_track_evolution.advance(delta, _track_evolution_player_sample, opponent_samples)
 
 
 func _build_course_racecraft_context(integrity: Dictionary) -> Dictionary:

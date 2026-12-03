@@ -25,6 +25,7 @@ var _cumulative := PackedFloat32Array()
 var _route_length := 0.0
 var _track_half_width := 5.0
 var _wear: Array[PackedFloat32Array] = []
+var _bin_frames: Array[Dictionary] = []
 var _last_bin_by_rider: Dictionary = {}
 var _sampled_passes := 0
 var _visual_refresh_remaining := 0.0
@@ -72,12 +73,14 @@ func set_surface(surface: StringName, weather: StringName = &"") -> void:
 
 func reset_evolution() -> void:
 	_wear.clear()
+	_bin_frames.clear()
 	var bin_count := maxi(ceili(_route_length / BIN_LENGTH_METERS), 1) if _active else 0
-	for _bin_index: int in bin_count:
+	for bin_index: int in bin_count:
 		var lanes := PackedFloat32Array()
 		lanes.resize(LANE_COUNT)
 		lanes.fill(0.0)
 		_wear.append(lanes)
+		_bin_frames.append(_build_bin_frame(bin_index))
 	_last_bin_by_rider.clear()
 	_sampled_passes = 0
 	_visible_grooves = 0
@@ -95,6 +98,7 @@ func clear_evolution() -> void:
 	_cumulative = PackedFloat32Array()
 	_route_length = 0.0
 	_wear.clear()
+	_bin_frames.clear()
 	_last_bin_by_rider.clear()
 	_player_line_snapshot = _empty_line_snapshot()
 	_visible_grooves = 0
@@ -326,6 +330,13 @@ func _sample_route(chainage: float) -> Vector3:
 	return _route[segment].lerp(_route[segment + 1], ratio)
 
 
+func get_warmup_materials() -> Array[Material]:
+	_ensure_visual()
+	if _material != null:
+		return [_material]
+	return []
+
+
 func _ensure_visual() -> void:
 	if is_instance_valid(_mesh_instance):
 		return
@@ -378,14 +389,14 @@ func _rebuild_visual() -> void:
 	_visual_dirty = false
 
 
-func _add_groove_quad(bin_index: int, lane_index: int, wear: float) -> void:
+func _build_bin_frame(bin_index: int) -> Dictionary:
 	var start_chain := float(bin_index) * BIN_LENGTH_METERS + 0.35
 	var end_chain := minf(
 		float(bin_index + 1) * BIN_LENGTH_METERS - 0.35,
 		_route_length
 	)
 	if end_chain - start_chain < 0.4:
-		return
+		return {}
 	var start := _sample_route(start_chain)
 	var end := _sample_route(end_chain)
 	var tangent := (end - start).normalized()
@@ -395,6 +406,26 @@ func _add_groove_quad(bin_index: int, lane_index: int, wear: float) -> void:
 	var normal := right.cross(tangent).normalized()
 	if normal.dot(Vector3.UP) < 0.0:
 		normal = -normal
+	return {
+		&"start": start,
+		&"end": end,
+		&"right": right,
+		&"normal": normal,
+	}
+
+
+func _add_groove_quad(bin_index: int, lane_index: int, wear: float) -> void:
+	var frame: Dictionary = (
+		_bin_frames[bin_index]
+		if bin_index >= 0 and bin_index < _bin_frames.size()
+		else _build_bin_frame(bin_index)
+	)
+	if frame.is_empty():
+		return
+	var start: Vector3 = frame[&"start"]
+	var end: Vector3 = frame[&"end"]
+	var right: Vector3 = frame[&"right"]
+	var normal: Vector3 = frame[&"normal"]
 	var lane_center := _lane_center(lane_index)
 	var width := lerpf(0.15, 0.42, wear / MAX_WEAR)
 	var lift := lerpf(0.035, 0.018, wear / MAX_WEAR)

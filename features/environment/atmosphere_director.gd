@@ -27,6 +27,11 @@ var _target_sky_horizon := Color("d5a073")
 var _target_ground_bottom := Color("30231e")
 var _target_ground_horizon := Color("905237")
 var _target_sky_energy: float = 1.08
+var _grading_settled: bool = false
+var _sky_update_accumulator: float = 1.0
+
+const GRADING_EPSILON: float = 0.0006
+const SKY_UPDATE_INTERVAL: float = 0.05
 
 
 func _ready() -> void:
@@ -80,6 +85,8 @@ func bind_environment(scene_root: Node) -> void:
 		_target_sun = _sun.light_color
 		_target_sun_energy = _sun.light_energy
 		_target_sun_rotation = _sun.rotation_degrees
+	_grading_settled = false
+	_sky_update_accumulator = SKY_UPDATE_INTERVAL
 
 
 func configure_session(weather: StringName, track_id: StringName = &"QUARRY") -> void:
@@ -248,34 +255,104 @@ func _district_profile(track_id: StringName) -> Dictionary:
 func _process(delta: float) -> void:
 	if _bike != null:
 		global_position = _bike.global_position + Vector3.UP * 6.0
+	if _grading_settled:
+		return
+	var safe_delta := maxf(delta, 0.0)
+	var still_moving := false
 	if _environment != null:
-		var weight := 1.0 - exp(-1.5 * delta)
+		var weight := 1.0 - exp(-1.5 * safe_delta)
 		_environment.ambient_light_color = _environment.ambient_light_color.lerp(_target_ambient, weight)
 		_environment.ambient_light_energy = lerpf(_environment.ambient_light_energy, _target_ambient_energy, weight)
 		_environment.fog_light_color = _environment.fog_light_color.lerp(_target_fog, weight)
 		_environment.fog_light_energy = lerpf(_environment.fog_light_energy, _target_fog_light_energy, weight)
 		_environment.fog_density = lerpf(_environment.fog_density, _target_fog_density, weight)
 		_environment.fog_sky_affect = lerpf(_environment.fog_sky_affect, _target_fog_sky_affect, weight)
+		if (
+			not _color_near(_environment.ambient_light_color, _target_ambient)
+			or absf(_environment.ambient_light_energy - _target_ambient_energy) > GRADING_EPSILON
+			or not _color_near(_environment.fog_light_color, _target_fog)
+			or absf(_environment.fog_light_energy - _target_fog_light_energy) > GRADING_EPSILON
+			or absf(_environment.fog_density - _target_fog_density) > 0.00002
+			or absf(_environment.fog_sky_affect - _target_fog_sky_affect) > GRADING_EPSILON
+		):
+			still_moving = true
+		else:
+			_environment.ambient_light_color = _target_ambient
+			_environment.ambient_light_energy = _target_ambient_energy
+			_environment.fog_light_color = _target_fog
+			_environment.fog_light_energy = _target_fog_light_energy
+			_environment.fog_density = _target_fog_density
+			_environment.fog_sky_affect = _target_fog_sky_affect
 	if _sky_material != null:
-		var sky_weight := 1.0 - exp(-1.0 * delta)
-		_sky_material.sky_top_color = _sky_material.sky_top_color.lerp(_target_sky_top, sky_weight)
-		_sky_material.sky_horizon_color = _sky_material.sky_horizon_color.lerp(_target_sky_horizon, sky_weight)
-		_sky_material.ground_bottom_color = _sky_material.ground_bottom_color.lerp(_target_ground_bottom, sky_weight)
-		_sky_material.ground_horizon_color = _sky_material.ground_horizon_color.lerp(_target_ground_horizon, sky_weight)
-		_sky_material.sky_energy_multiplier = lerpf(_sky_material.sky_energy_multiplier, _target_sky_energy, sky_weight)
+		var sky_converged := (
+			_color_near(_sky_material.sky_top_color, _target_sky_top)
+			and _color_near(_sky_material.sky_horizon_color, _target_sky_horizon)
+			and _color_near(_sky_material.ground_bottom_color, _target_ground_bottom)
+			and _color_near(_sky_material.ground_horizon_color, _target_ground_horizon)
+			and absf(_sky_material.sky_energy_multiplier - _target_sky_energy) <= GRADING_EPSILON
+		)
+		if not sky_converged:
+			still_moving = true
+			# Throttle ProceduralSkyMaterial writes so GL Compatibility does not
+			# regenerate the sky radiance cubemap on every high-refresh frame.
+			_sky_update_accumulator += safe_delta
+			if _sky_update_accumulator >= SKY_UPDATE_INTERVAL:
+				var sky_weight := 1.0 - exp(-1.0 * _sky_update_accumulator)
+				_sky_update_accumulator = 0.0
+				_sky_material.sky_top_color = _sky_material.sky_top_color.lerp(_target_sky_top, sky_weight)
+				_sky_material.sky_horizon_color = _sky_material.sky_horizon_color.lerp(_target_sky_horizon, sky_weight)
+				_sky_material.ground_bottom_color = _sky_material.ground_bottom_color.lerp(_target_ground_bottom, sky_weight)
+				_sky_material.ground_horizon_color = _sky_material.ground_horizon_color.lerp(_target_ground_horizon, sky_weight)
+				_sky_material.sky_energy_multiplier = lerpf(_sky_material.sky_energy_multiplier, _target_sky_energy, sky_weight)
+				if (
+					_color_near(_sky_material.sky_top_color, _target_sky_top)
+					and _color_near(_sky_material.sky_horizon_color, _target_sky_horizon)
+					and _color_near(_sky_material.ground_bottom_color, _target_ground_bottom)
+					and _color_near(_sky_material.ground_horizon_color, _target_ground_horizon)
+					and absf(_sky_material.sky_energy_multiplier - _target_sky_energy) <= GRADING_EPSILON
+				):
+					_sky_material.sky_top_color = _target_sky_top
+					_sky_material.sky_horizon_color = _target_sky_horizon
+					_sky_material.ground_bottom_color = _target_ground_bottom
+					_sky_material.ground_horizon_color = _target_ground_horizon
+					_sky_material.sky_energy_multiplier = _target_sky_energy
 	if _sun != null:
-		var light_weight := 1.0 - exp(-1.2 * delta)
+		var light_weight := 1.0 - exp(-1.2 * safe_delta)
 		_sun.light_color = _sun.light_color.lerp(_target_sun, light_weight)
 		_sun.light_energy = lerpf(_sun.light_energy, _target_sun_energy, light_weight)
 		_sun.rotation_degrees = _sun.rotation_degrees.lerp(_target_sun_rotation, light_weight)
+		if (
+			not _color_near(_sun.light_color, _target_sun)
+			or absf(_sun.light_energy - _target_sun_energy) > GRADING_EPSILON
+			or _sun.rotation_degrees.distance_to(_target_sun_rotation) > 0.02
+		):
+			still_moving = true
+		else:
+			_sun.light_color = _target_sun
+			_sun.light_energy = _target_sun_energy
+			_sun.rotation_degrees = _target_sun_rotation
 	if _weather != null:
-		var weather_weight := 1.0 - exp(-1.35 * delta)
+		var weather_weight := 1.0 - exp(-1.35 * safe_delta)
 		_weather_intensity = lerpf(_weather_intensity, _target_weather_intensity, weather_weight)
+		if absf(_weather_intensity - _target_weather_intensity) > GRADING_EPSILON:
+			still_moving = true
+		else:
+			_weather_intensity = _target_weather_intensity
 		var process_material := _weather.process_material as ParticleProcessMaterial
 		if process_material != null:
 			var color := _weather_base_color
 			color.a *= clampf(_weather_intensity, 0.0, 1.0)
 			process_material.color = color
+	_grading_settled = not still_moving
+
+
+static func _color_near(a: Color, b: Color) -> bool:
+	return (
+		absf(a.r - b.r) <= GRADING_EPSILON
+		and absf(a.g - b.g) <= GRADING_EPSILON
+		and absf(a.b - b.b) <= GRADING_EPSILON
+		and absf(a.a - b.a) <= GRADING_EPSILON
+	)
 
 
 func get_snapshot() -> Dictionary:
@@ -315,6 +392,8 @@ func _configure_free_roam_activity(activity: StringName) -> void:
 			_target_ambient = _target_ambient.lerp(Color("53697c"), 0.45)
 			_target_sun = Color("adc9e8")
 			_target_sun_rotation = Vector3(-15.0, -18.0, 0.0)
+			_grading_settled = false
+			_sky_update_accumulator = SKY_UPDATE_INTERVAL
 		&"PINE_ENDURO":
 			_apply_weather_profile(&"MIST", CourseCatalog.PINE_ID)
 		_:
@@ -325,7 +404,9 @@ func _build_weather() -> void:
 	_weather = GPUParticles3D.new()
 	_weather.name = "DistrictWeather"
 	_weather.add_to_group(&"weather_effects")
-	_weather.amount = 92
+	# Keep a fixed Transform Feedback buffer capacity across clear/rain shifts so
+	# mid-race variable-weather transitions never reallocate GPU particle buffers.
+	_weather.amount = 120
 	_weather.lifetime = 2.8
 	_weather.local_coords = true
 	_weather.preprocess = 1.2
@@ -354,6 +435,8 @@ func _build_weather() -> void:
 
 
 func _configure_weather(color: Color, rain_like: bool) -> void:
+	_grading_settled = false
+	_sky_update_accumulator = SKY_UPDATE_INTERVAL
 	if _weather == null:
 		return
 	var process_material := _weather.process_material as ParticleProcessMaterial
@@ -366,5 +449,5 @@ func _configure_weather(color: Color, rain_like: bool) -> void:
 	process_material.direction = Vector3(0.18, -1.0, 0.12) if rain_like else Vector3(0.1, -0.2, 0.1)
 	process_material.initial_velocity_min = 4.0 if rain_like else 0.25
 	process_material.initial_velocity_max = 8.0 if rain_like else 1.1
-	_weather.amount = 140 if rain_like else 82
-	_weather.restart()
+	if not _weather.emitting:
+		_weather.emitting = true

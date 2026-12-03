@@ -233,11 +233,17 @@ func _build_ghost() -> void:
 	material.emission = Color(0.12, 0.65, 1.0)
 	material.emission_energy_multiplier = 1.45
 
-	_add_ghost_box(Vector3(0.48, 0.45, 1.25), Vector3(0.0, 0.24, 0.0), material)
-	_add_ghost_box(Vector3(0.48, 0.65, 0.36), Vector3(0.0, 1.0, 0.1), material)
-	_add_ghost_sphere(0.25, Vector3(0.0, 1.48, -0.1), material)
-	_add_ghost_wheel(Vector3(0.0, -0.38, -1.18), material)
-	_add_ghost_wheel(Vector3(0.0, -0.38, 1.05), material)
+	var mesh_instance := MeshInstance3D.new()
+	mesh_instance.name = "GhostSilhouette"
+	mesh_instance.mesh = _build_combined_silhouette_mesh(
+		Vector3(0.48, 0.45, 1.25),
+		Vector3(0.48, 0.65, 0.36),
+		Vector3(0.0, 1.0, 0.1),
+		Vector3(0.0, 1.48, -0.1)
+	)
+	mesh_instance.material_override = material
+	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ghost_root.add_child(mesh_instance)
 
 
 func _build_rival() -> void:
@@ -252,11 +258,17 @@ func _build_rival() -> void:
 	material.emission_enabled = true
 	material.emission = Color("ff6b2d")
 	material.emission_energy_multiplier = 2.1
-	_add_rival_box(Vector3(0.5, 0.44, 1.3), Vector3(0.0, 0.24, 0.0), material)
-	_add_rival_box(Vector3(0.5, 0.68, 0.38), Vector3(0.0, 1.02, 0.1), material)
-	_add_rival_sphere(0.25, Vector3(0.0, 1.49, -0.1), material)
-	_add_rival_wheel(Vector3(0.0, -0.38, -1.18), material)
-	_add_rival_wheel(Vector3(0.0, -0.38, 1.05), material)
+	var mesh_instance := MeshInstance3D.new()
+	mesh_instance.name = "RookSilhouette"
+	mesh_instance.mesh = _build_combined_silhouette_mesh(
+		Vector3(0.5, 0.44, 1.3),
+		Vector3(0.5, 0.68, 0.38),
+		Vector3(0.0, 1.02, 0.1),
+		Vector3(0.0, 1.49, -0.1)
+	)
+	mesh_instance.material_override = material
+	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_rival_root.add_child(mesh_instance)
 	var label := Label3D.new()
 	label.text = "ROOK"
 	label.position = Vector3(0.0, 2.05, 0.0)
@@ -267,78 +279,35 @@ func _build_rival() -> void:
 	_rival_root.add_child(label)
 
 
-func _add_rival_box(size: Vector3, position: Vector3, material: StandardMaterial3D) -> void:
-	var box := BoxMesh.new()
-	box.size = size
-	var mesh := MeshInstance3D.new()
-	mesh.mesh = box
-	mesh.position = position
-	mesh.material_override = material
-	_rival_root.add_child(mesh)
-
-
-func _add_rival_sphere(radius: float, position: Vector3, material: StandardMaterial3D) -> void:
-	var sphere := SphereMesh.new()
-	sphere.radius = radius
-	sphere.height = radius * 2.0
-	sphere.radial_segments = 10
-	sphere.rings = 6
-	var mesh := MeshInstance3D.new()
-	mesh.mesh = sphere
-	mesh.position = position
-	mesh.material_override = material
-	_rival_root.add_child(mesh)
-
-
-func _add_rival_wheel(position: Vector3, material: StandardMaterial3D) -> void:
-	var torus := TorusMesh.new()
-	torus.inner_radius = 0.24
-	torus.outer_radius = 0.37
-	torus.rings = 14
-	torus.ring_segments = 8
-	var mesh := MeshInstance3D.new()
-	mesh.mesh = torus
-	mesh.position = position
-	mesh.rotation.z = PI * 0.5
-	mesh.material_override = material
-	_rival_root.add_child(mesh)
-
-
-func _add_ghost_box(size: Vector3, position: Vector3, material: StandardMaterial3D) -> void:
-	var box := BoxMesh.new()
-	box.size = size
-	var mesh_instance := MeshInstance3D.new()
-	mesh_instance.mesh = box
-	mesh_instance.position = position
-	mesh_instance.material_override = material
-	_ghost_root.add_child(mesh_instance)
-
-
-func _add_ghost_sphere(radius: float, position: Vector3, material: StandardMaterial3D) -> void:
-	var sphere := SphereMesh.new()
-	sphere.radius = radius
-	sphere.height = radius * 2.0
-	sphere.radial_segments = 10
-	sphere.rings = 6
-	var mesh_instance := MeshInstance3D.new()
-	mesh_instance.mesh = sphere
-	mesh_instance.position = position
-	mesh_instance.material_override = material
-	_ghost_root.add_child(mesh_instance)
-
-
-func _add_ghost_wheel(position: Vector3, material: StandardMaterial3D) -> void:
-	var torus := TorusMesh.new()
-	torus.inner_radius = 0.24
-	torus.outer_radius = 0.37
-	torus.rings = 14
-	torus.ring_segments = 8
-	var mesh_instance := MeshInstance3D.new()
-	mesh_instance.mesh = torus
-	mesh_instance.position = position
-	mesh_instance.rotation.z = PI * 0.5
-	mesh_instance.material_override = material
-	_ghost_root.add_child(mesh_instance)
+func _build_combined_silhouette_mesh(
+	chassis_size: Vector3,
+	torso_size: Vector3,
+	torso_pos: Vector3,
+	head_pos: Vector3
+) -> ArrayMesh:
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var chassis := BoxMesh.new()
+	chassis.size = chassis_size
+	tool.append_from(chassis, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.24, 0.0)))
+	var torso := BoxMesh.new()
+	torso.size = torso_size
+	tool.append_from(torso, 0, Transform3D(Basis.IDENTITY, torso_pos))
+	var head := SphereMesh.new()
+	head.radius = 0.25
+	head.height = 0.5
+	head.radial_segments = 10
+	head.rings = 6
+	tool.append_from(head, 0, Transform3D(Basis.IDENTITY, head_pos))
+	var wheel := TorusMesh.new()
+	wheel.inner_radius = 0.24
+	wheel.outer_radius = 0.37
+	wheel.rings = 14
+	wheel.ring_segments = 8
+	var wheel_basis := Basis.from_euler(Vector3(0.0, 0.0, PI * 0.5))
+	tool.append_from(wheel, 0, Transform3D(wheel_basis, Vector3(0.0, -0.38, -1.18)))
+	tool.append_from(wheel, 0, Transform3D(wheel_basis, Vector3(0.0, -0.38, 1.05)))
+	return tool.commit()
 
 
 func _save_best_run() -> bool:

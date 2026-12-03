@@ -101,7 +101,7 @@ const VIEW_PROFILES: Dictionary = {
 @export var acceleration_punch_gain: float = 0.075
 @export var velocity_feed_forward: float = 0.06
 @export var trajectory_heading_weight: float = 0.68
-@export var bank_roll_scale: float = 0.11
+@export var bank_roll_scale: float = 0.135
 @export var maximum_camera_bank_degrees: float = 4.0
 @export var obstruction_mask: int = 2
 @export var obstruction_margin: float = 0.28
@@ -544,7 +544,8 @@ func _get_terrain_forward(ground_up: Vector3, velocity: Vector3) -> Vector3:
 	if bike == null or velocity.length_squared() < 4.0:
 		return terrain_forward
 	var flight_forward := velocity.normalized()
-	return (terrain_forward * 0.68 + flight_forward * 0.32).normalized()
+	var trajectory_blend := 0.74 if velocity.length_squared() > 9.0 else 0.32
+	return (terrain_forward * (1.0 - trajectory_blend) + flight_forward * trajectory_blend).normalized()
 
 
 func get_tracking_forward() -> Vector3:
@@ -611,8 +612,8 @@ func apply_racecraft_feedback(kind: StringName, payload: Variant = {}) -> void:
 	var kind_scale := 1.0
 	match kind:
 		&"DAB", &"FLOW_COMPOSE": kind_scale = 0.40
-		&"PUMP", &"CLUTCH_POP", &"DRAFT_SLINGSHOT": kind_scale = 0.82
-		&"CONTROLLED_SLIDE", &"RUT_RAIL", &"SKILL_LINE": kind_scale = 0.62
+		&"PUMP", &"CLUTCH_POP", &"DRAFT_SLINGSHOT", &"PERFECT_DOWNSLOPE": kind_scale = 0.85
+		&"CONTROLLED_SLIDE", &"SLIDE_EXIT", &"RUT_RAIL", &"BERM_CARVE", &"SKILL_LINE", &"WHIP": kind_scale = 0.68
 		&"BRACE_SAVE", &"ROOST_DEFENSE": kind_scale = 0.72
 		_: kind_scale = 0.45
 	var reduced_scale := REDUCED_IMPULSE_SCALE if _reduced_motion else 1.0
