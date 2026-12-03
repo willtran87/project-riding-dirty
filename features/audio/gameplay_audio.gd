@@ -259,6 +259,7 @@ var _player_engine_audio: Node
 var _music_prepare_thread: Thread
 var _music_prepare_hash: StringName = &""
 var _music_prepare_contract: Dictionary = {}
+var _queued_prepare_contract: Dictionary = {}
 
 
 func _ready() -> void:
@@ -315,13 +316,27 @@ func begin_arrangement_prepare(activity: StringName, track_override: StringName 
 		return
 	var contract := get_arrangement_contract(activity, track_override)
 	var contract_hash := StringName(contract.get(&"contract_hash", &""))
-	if _music_stream_cache.has(contract_hash) or contract_hash == _music_prepare_hash:
+	if _music_stream_cache.has(contract_hash):
+		_queued_prepare_contract.clear()
+		return
+	if contract_hash == _music_prepare_hash:
+		_queued_prepare_contract.clear()
 		return
 	# A completed worker must be joined before Thread can be safely replaced.
 	if _music_prepare_thread != null and _music_prepare_thread.is_started():
 		if _music_prepare_thread.is_alive():
+			_queued_prepare_contract = contract.duplicate(true)
 			return
 		_finalize_prepared_arrangement()
+		if _music_stream_cache.has(contract_hash) or contract_hash == _music_prepare_hash:
+			return
+	_start_prepare_worker(contract)
+
+
+func _start_prepare_worker(contract: Dictionary) -> void:
+	var contract_hash := StringName(contract.get(&"contract_hash", &""))
+	if contract_hash.is_empty() or _music_stream_cache.has(contract_hash):
+		return
 	_music_prepare_hash = contract_hash
 	_music_prepare_contract = contract.duplicate(true)
 	_music_prepare_thread = Thread.new()
@@ -341,11 +356,8 @@ func finish_arrangement_prepare(activity: StringName, track_override: StringName
 	var requested_hash := get_arrangement_hash(activity, track_override)
 	if _music_stream_cache.has(requested_hash):
 		return
-	if (
-		_music_prepare_thread != null
-		and _music_prepare_thread.is_started()
-		and _music_prepare_hash == requested_hash
-	):
+	if _music_prepare_thread != null and _music_prepare_thread.is_started():
+		_queued_prepare_contract.clear()
 		_finalize_prepared_arrangement()
 
 
@@ -361,15 +373,21 @@ func _finalize_prepared_arrangement() -> void:
 	_music_prepare_thread = null
 	_music_prepare_hash = &""
 	_music_prepare_contract.clear()
-	if not rendered_data is Dictionary or _music_stream_cache.has(completed_hash):
-		return
-	var streams: Dictionary = {}
-	for stem: StringName in MUSIC_STEMS:
-		var data: PackedByteArray = (rendered_data as Dictionary).get(stem, PackedByteArray())
-		if data.is_empty():
-			return
-		streams[stem] = _music_stream_from_data(data)
-	_cache_music_streams(completed_hash, streams)
+	if rendered_data is Dictionary and not _music_stream_cache.has(completed_hash):
+		var streams: Dictionary = {}
+		var valid := true
+		for stem: StringName in MUSIC_STEMS:
+			var data: PackedByteArray = (rendered_data as Dictionary).get(stem, PackedByteArray())
+			if data.is_empty():
+				valid = false
+				break
+			streams[stem] = _music_stream_from_data(data)
+		if valid:
+			_cache_music_streams(completed_hash, streams)
+	if not _shut_down and _audio_enabled and not _queued_prepare_contract.is_empty():
+		var next_contract := _queued_prepare_contract
+		_queued_prepare_contract = {}
+		_start_prepare_worker(next_contract)
 
 
 func get_audio_contract_snapshot() -> Dictionary:
@@ -746,17 +764,22 @@ func _make_sweep(start_hz: float, end_hz: float, duration: float, amplitude: flo
 	var data := PackedByteArray()
 	data.resize(sample_count * 2)
 	var phase := 0.0
+	var inv_count := 1.0 / float(sample_count)
+	var inv_mix := 1.0 / float(MIX_RATE)
+	var hz_span := end_hz - start_hz
+	var inv_attack := 1.0 / 0.055
+	var amp_scale := amplitude * 32767.0
 	for sample_index: int in sample_count:
-		var progress := float(sample_index) / float(sample_count)
-		var frequency := lerpf(start_hz, end_hz, progress * progress)
-		phase = fmod(phase + frequency / float(MIX_RATE), 1.0)
-		var attack := clampf(progress / 0.055, 0.0, 1.0)
-		var envelope := attack * pow(1.0 - progress, 1.7)
-		var wave := sin(phase * TAU) + sin(phase * TAU * 2.0) * harmonic
-		var signed_sample := clampi(int(wave * amplitude * envelope * 32767.0), -32768, 32767)
-		var encoded_sample := signed_sample if signed_sample >= 0 else 65536 + signed_sample
-		data[sample_index * 2] = encoded_sample & 0xff
-		data[sample_index * 2 + 1] = (encoded_sample >> 8) & 0xff
+		var progress := float(sample_index) * inv_count
+		var frequency := start_hz + hz_span * (progress * progress)
+		phase += frequency * inv_mix
+		phase -= float(int(phase))
+		var attack := minf(progress * inv_attack, 1.0)
+		var rem := 1.0 - progress
+		var envelope := attack * rem * sqrt(rem)
+		var theta := phase * TAU
+		var wave := sin(theta) + sin(theta * 2.0) * harmonic
+		data.encode_s16(sample_index * 2, clampi(int(wave * envelope * amp_scale), -32768, 32767))
 	var wave_stream := AudioStreamWAV.new()
 	wave_stream.format = AudioStreamWAV.FORMAT_16_BITS
 	wave_stream.mix_rate = MIX_RATE
@@ -779,24 +802,27 @@ func _make_crowd_swell(
 	var seed := 0x4d595df4
 	var filtered_noise := 0.0
 	var low_noise := 0.0
+	var inv_count := 1.0 / float(sample_count)
+	var clamped_bright := clampf(brightness, 0.08, 0.92)
+	var inv_rise := 1.0 / maxf(rise_ratio, 0.01)
+	var amp_scale := amplitude * 32767.0
+	var inv_noise_norm := 1.0 / float(0x3fffffff)
+	var pulse_omega := TAU * 7.0 * inv_count
 	for sample_index: int in sample_count:
-		var progress := float(sample_index) / float(sample_count)
+		var progress := float(sample_index) * inv_count
 		seed = int((seed * 1_103_515_245 + 12_345) & 0x7fffffff)
-		var white := float(seed) / float(0x3fffffff) - 1.0
-		filtered_noise = lerpf(filtered_noise, white, clampf(brightness, 0.08, 0.92))
-		low_noise = lerpf(low_noise, white, 0.045)
-		var attack := clampf(progress / maxf(rise_ratio, 0.01), 0.0, 1.0)
-		var release := pow(maxf(1.0 - progress, 0.0), 0.78)
-		var pulse := 0.82 + sin(progress * TAU * 7.0) * 0.08
+		var white := float(seed) * inv_noise_norm - 1.0
+		filtered_noise += (white - filtered_noise) * clamped_bright
+		low_noise += (white - low_noise) * 0.045
+		var attack := minf(progress * inv_rise, 1.0)
+		var rem := maxf(1.0 - progress, 0.0)
+		var release := sqrt(rem * sqrt(rem))
+		var pulse := 0.82 + sin(float(sample_index) * pulse_omega) * 0.08
 		var crowd_wave := filtered_noise * 0.68 + low_noise * 0.52
-		var signed_sample := clampi(
-			int(crowd_wave * amplitude * attack * release * pulse * 32767.0),
-			-32768,
-			32767
+		data.encode_s16(
+			sample_index * 2,
+			clampi(int(crowd_wave * attack * release * pulse * amp_scale), -32768, 32767)
 		)
-		var encoded_sample := signed_sample if signed_sample >= 0 else 65536 + signed_sample
-		data[sample_index * 2] = encoded_sample & 0xff
-		data[sample_index * 2 + 1] = (encoded_sample >> 8) & 0xff
 	var wave_stream := AudioStreamWAV.new()
 	wave_stream.format = AudioStreamWAV.FORMAT_16_BITS
 	wave_stream.mix_rate = MIX_RATE
@@ -960,25 +986,271 @@ static func _make_music_loop(layer: StringName, contract: Dictionary) -> AudioSt
 static func _make_music_loop_data(layer: StringName, contract: Dictionary) -> PackedByteArray:
 	var seconds_per_beat := 60.0 / float(contract.get(&"bpm", 143.0))
 	var sample_count := int(MUSIC_BEATS * seconds_per_beat * MIX_RATE)
+	match layer:
+		&"BASE":
+			return _make_base_loop_data(sample_count, seconds_per_beat, contract)
+		&"DRIVE":
+			return _make_drive_loop_data(sample_count, seconds_per_beat, contract)
+		&"TENSION":
+			return _make_tension_loop_data(sample_count, seconds_per_beat, contract)
+		&"RESULTS":
+			return _make_results_loop_data(sample_count, seconds_per_beat, contract)
+	var empty := PackedByteArray()
+	empty.resize(sample_count * 2)
+	return empty
+
+
+static func _make_base_loop_data(sample_count: int, seconds_per_beat: float, contract: Dictionary) -> PackedByteArray:
 	var data := PackedByteArray()
 	data.resize(sample_count * 2)
+	var pattern: Array = contract.get(&"bass", []) as Array
+	var pattern_size := maxi(pattern.size(), 1)
+	var transpose := int(contract.get(&"transpose", 0))
+	var half_beat_sec := seconds_per_beat * 0.5
+	var bass_omega := PackedFloat32Array()
+	bass_omega.resize(pattern_size)
+	for idx: int in pattern.size():
+		var note := int(pattern[idx])
+		bass_omega[idx] = _midi_to_hz(note + transpose) * half_beat_sec * TAU if note >= 0 else -1.0
+	var district := StringName(contract.get(&"district", &"QUARRY"))
+	var kick_mask := (1 << 0) | (1 << 3) | (1 << 4) | (1 << 7)
+	if district == &"PINE":
+		kick_mask = (1 << 0) | (1 << 4) | (1 << 6)
+	elif district == &"MESA_MX":
+		kick_mask = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 7)
+	var rhythm_seed := int(contract.get(&"rhythm_seed", 0))
+	var bass_env_lut := PackedFloat32Array()
+	bass_env_lut.resize(512)
+	for idx: int in 512:
+		var p := float(idx) / 512.0
+		bass_env_lut[idx] = minf(p * 18.0, 1.0) * pow(1.0 - p, 0.32) * 0.34
+	var kick_lut := PackedFloat32Array()
+	kick_lut.resize(1024)
+	for idx: int in 1024:
+		var p := float(idx) / 1024.0
+		var kt := p * half_beat_sec
+		var kp := 42.0 * kt + 5.0 * (1.0 - exp(-kt * 18.0))
+		kick_lut[idx] = sin(kp * TAU) * exp(-p * 7.0) * 0.50
+	var snare_tone_lut := PackedFloat32Array()
+	var snare_env_lut := PackedFloat32Array()
+	snare_tone_lut.resize(1024)
+	snare_env_lut.resize(1024)
+	var snare_omega := seconds_per_beat * 142.0 * TAU
+	for idx: int in 1024:
+		var p := float(idx) / 1024.0
+		snare_tone_lut[idx] = sin(p * snare_omega) * 0.48
+		snare_env_lut[idx] = exp(-p * 13.0) * 0.17
+	var hat_env_lut := PackedFloat32Array()
+	hat_env_lut.resize(256)
+	for idx: int in 256:
+		hat_env_lut[idx] = exp(-(float(idx) / 256.0) * 24.0)
+	var beats_per_sample := 1.0 / (float(MIX_RATE) * seconds_per_beat)
+	var inv_chip := 1.0 / 32767.5
 	for sample_index: int in sample_count:
-		var time := float(sample_index) / float(MIX_RATE)
-		var beat := time / seconds_per_beat
-		var wave := 0.0
-		match layer:
-			&"BASE":
-				wave = _render_base_layer(beat, seconds_per_beat, sample_index, contract)
-			&"DRIVE":
-				wave = _render_drive_layer(beat, seconds_per_beat, contract)
-			&"TENSION":
-				wave = _render_tension_layer(beat, seconds_per_beat, sample_index, contract)
-			&"RESULTS":
-				wave = _render_results_layer(beat, seconds_per_beat, contract)
-		var signed_sample := clampi(int(tanh(wave * 1.18) * 32767.0), -32768, 32767)
-		var encoded_sample := signed_sample if signed_sample >= 0 else 65536 + signed_sample
-		data[sample_index * 2] = encoded_sample & 0xff
-		data[sample_index * 2 + 1] = (encoded_sample >> 8) & 0xff
+		var beat := float(sample_index) * beats_per_sample
+		var b2 := beat * 2.0
+		var b2_i := int(b2)
+		var half_phase := b2 - float(b2_i)
+		var omega := bass_omega[b2_i % pattern_size]
+		var bass := 0.0
+		if omega > 0.0:
+			var theta := half_phase * omega
+			var fundamental := sin(theta)
+			var f_clip := fundamental * 1.8
+			var f_clip2 := f_clip * f_clip
+			var soft_fund := f_clip * (27.0 + f_clip2) / (27.0 + 9.0 * f_clip2)
+			bass = (fundamental * 0.56 + sin(theta * 0.5) * 0.30 + soft_fund * 0.14) * bass_env_lut[int(half_phase * 511.0)]
+		var eighth_index := b2_i & 7
+		var kick := kick_lut[int(half_phase * 1023.0)] if ((kick_mask >> eighth_index) & 1) != 0 else 0.0
+		var b_i := int(beat)
+		var snare := 0.0
+		if (b_i & 1) == 1:
+			var beat_phase := beat - float(b_i)
+			var s_idx := int(beat_phase * 1023.0)
+			var n_seed := ((sample_index + rhythm_seed) * 1103515245 + 12345) & 0x7fffffff
+			var noise := float(n_seed & 65535) * inv_chip - 1.0
+			snare = (noise * 0.52 + snare_tone_lut[s_idx]) * snare_env_lut[s_idx]
+		var b4 := beat * 4.0
+		var quarter_phase := b4 - float(int(b4))
+		var h_seed := ((int(sample_index / 3) + rhythm_seed) * 1103515245 + 12345) & 0x7fffffff
+		var hat_noise := float(h_seed & 65535) * inv_chip - 1.0
+		var hat := hat_noise * hat_env_lut[int(quarter_phase * 255.0)] * (0.028 if (eighth_index & 1) == 0 else 0.018)
+		var x := (bass + kick + snare + hat) * 1.18
+		var x2 := x * x
+		var soft := clampf(x * (27.0 + x2) / (27.0 + 9.0 * x2), -1.0, 1.0)
+		data.encode_s16(sample_index * 2, clampi(int(soft * 32767.0), -32768, 32767))
+	return data
+
+
+static func _make_drive_loop_data(sample_count: int, seconds_per_beat: float, contract: Dictionary) -> PackedByteArray:
+	var data := PackedByteArray()
+	data.resize(sample_count * 2)
+	var pattern: Array = contract.get(&"lead", []) as Array
+	var pattern_size := maxi(pattern.size(), 1)
+	var transpose := int(contract.get(&"transpose", 0))
+	var half_beat_sec := seconds_per_beat * 0.5
+	var quarter_beat_sec := seconds_per_beat * 0.25
+	var lead_cycles := PackedFloat32Array()
+	lead_cycles.resize(pattern_size)
+	for idx: int in pattern.size():
+		var note := int(pattern[idx])
+		lead_cycles[idx] = _midi_to_hz(note - 12 + transpose) * half_beat_sec if note >= 0 else -1.0
+	var roots: Array = contract.get(&"chord_roots", []) as Array
+	var qualities: Array = contract.get(&"chord_qualities", []) as Array
+	var bar_count := maxi(roots.size(), 1)
+	var arp_cycles := PackedFloat32Array()
+	arp_cycles.resize(bar_count * 16)
+	for bar_idx: int in bar_count:
+		var root_note := int(roots[bar_idx]) if bar_idx < roots.size() else 48
+		var third := 3 if (bar_idx < qualities.size() and StringName(qualities[bar_idx]) == &"MINOR") else 4
+		var chord_offsets := [0, third, 7, 12]
+		for step: int in 16:
+			var arp_note := root_note + int(chord_offsets[(step + bar_idx) & 3]) + transpose
+			arp_cycles[bar_idx * 16 + step] = _midi_to_hz(arp_note) * quarter_beat_sec
+	var drive_scale := 0.028 * float(contract.get(&"drive_density", 1.0))
+	var lead_env_lut := PackedFloat32Array()
+	var lead_vib_lut := PackedFloat32Array()
+	lead_env_lut.resize(512)
+	lead_vib_lut.resize(512)
+	var vib_omega := half_beat_sec * 6.1 * TAU
+	for idx: int in 512:
+		var p := float(idx) / 512.0
+		lead_env_lut[idx] = minf(p * 24.0, 1.0) * pow(1.0 - p, 0.6) * 0.23
+		lead_vib_lut[idx] = sin(p * vib_omega) * 0.0035
+	var arp_env_lut := PackedFloat32Array()
+	arp_env_lut.resize(256)
+	for idx: int in 256:
+		var rem := 1.0 - float(idx) / 256.0
+		arp_env_lut[idx] = rem * sqrt(rem) * drive_scale
+	var beats_per_sample := 1.0 / (float(MIX_RATE) * seconds_per_beat)
+	for sample_index: int in sample_count:
+		var beat := float(sample_index) * beats_per_sample
+		var b2 := beat * 2.0
+		var b2_i := int(b2)
+		var half_phase := b2 - float(b2_i)
+		var l_cycles := lead_cycles[b2_i % pattern_size]
+		var lead := 0.0
+		if l_cycles > 0.0:
+			var l_idx := int(half_phase * 511.0)
+			var phase := half_phase * l_cycles + lead_vib_lut[l_idx]
+			var frac := phase - floorf(phase)
+			var tri := 1.0 - 4.0 * absf(frac - 0.5)
+			var pls := 1.0 if frac < 0.5 else -1.0
+			lead = (sin(frac * TAU) * 0.62 + tri * 0.28 + pls * 0.10) * lead_env_lut[l_idx]
+		var b4 := beat * 4.0
+		var b4_i := int(b4)
+		var sixteenth_phase := b4 - float(b4_i)
+		var bar_index := int(beat * 0.25) % bar_count
+		var a_phase := sixteenth_phase * arp_cycles[bar_index * 16 + (b4_i & 15)]
+		var a_frac := a_phase - float(int(a_phase))
+		var a_tri := 1.0 - 4.0 * absf(a_frac - 0.5)
+		var arp := (a_tri * 0.8 + sin(a_frac * TAU) * 0.2) * arp_env_lut[int(sixteenth_phase * 255.0)]
+		var x := (lead + arp) * 1.18
+		var x2 := x * x
+		var soft := clampf(x * (27.0 + x2) / (27.0 + 9.0 * x2), -1.0, 1.0)
+		data.encode_s16(sample_index * 2, clampi(int(soft * 32767.0), -32768, 32767))
+	return data
+
+
+static func _make_tension_loop_data(sample_count: int, seconds_per_beat: float, contract: Dictionary) -> PackedByteArray:
+	var data := PackedByteArray()
+	data.resize(sample_count * 2)
+	var roots: Array = contract.get(&"chord_roots", []) as Array
+	var bar_count := maxi(roots.size(), 1)
+	var transpose := int(contract.get(&"transpose", 0))
+	var rhythm_seed := int(contract.get(&"rhythm_seed", 0))
+	var seed_offset := rhythm_seed * 13
+	var quarter_beat_sec := seconds_per_beat * 0.25
+	var tension_bias := float(contract.get(&"tension_bias", 0.8))
+	var offsets := [12, 19, 15, 22]
+	var step_cycles := PackedFloat32Array()
+	step_cycles.resize(bar_count * 16)
+	for bar_idx: int in bar_count:
+		var root_note := int(roots[bar_idx]) if bar_idx < roots.size() else 48
+		for step: int in 16:
+			var note := root_note + int(offsets[posmod(step + rhythm_seed, 4)]) + transpose
+			step_cycles[bar_idx * 16 + step] = _midi_to_hz(note) * quarter_beat_sec
+	var pulse_env_lut := PackedFloat32Array()
+	var tick_env_lut := PackedFloat32Array()
+	pulse_env_lut.resize(256)
+	tick_env_lut.resize(256)
+	for idx: int in 256:
+		var p := float(idx) / 256.0
+		pulse_env_lut[idx] = pow(1.0 - p, 1.1) * 0.052 * tension_bias
+		tick_env_lut[idx] = exp(-p * 18.0) * 0.018 * tension_bias
+	var beats_per_sample := 1.0 / (float(MIX_RATE) * seconds_per_beat)
+	var inv_chip := 1.0 / 32767.5
+	for sample_index: int in sample_count:
+		var beat := float(sample_index) * beats_per_sample
+		var b4 := beat * 4.0
+		var b4_i := int(b4)
+		var step_phase := b4 - float(b4_i)
+		var bar_index := int(beat * 0.25) % bar_count
+		var cyc := step_phase * step_cycles[bar_index * 16 + (b4_i & 15)]
+		var frac := cyc - float(int(cyc))
+		var env_idx := int(step_phase * 255.0)
+		var pulse_wave := (1.0 if frac < 0.34 else -1.0) * pulse_env_lut[env_idx]
+		var n_seed := ((sample_index + seed_offset) * 1103515245 + 12345) & 0x7fffffff
+		var noise := float(n_seed & 65535) * inv_chip - 1.0
+		var x := (pulse_wave + noise * tick_env_lut[env_idx]) * 1.18
+		var x2 := x * x
+		var soft := clampf(x * (27.0 + x2) / (27.0 + 9.0 * x2), -1.0, 1.0)
+		data.encode_s16(sample_index * 2, clampi(int(soft * 32767.0), -32768, 32767))
+	return data
+
+
+static func _make_results_loop_data(sample_count: int, seconds_per_beat: float, contract: Dictionary) -> PackedByteArray:
+	var data := PackedByteArray()
+	data.resize(sample_count * 2)
+	var roots: Array = contract.get(&"chord_roots", []) as Array
+	var qualities: Array = contract.get(&"chord_qualities", []) as Array
+	var bar_count := maxi(roots.size(), 1)
+	var transpose := int(contract.get(&"transpose", 0))
+	var bar_sec := seconds_per_beat * 4.0
+	var two_beat_sec := seconds_per_beat * 2.0
+	var root_omega := PackedFloat32Array()
+	var third_omega := PackedFloat32Array()
+	var fifth_omega := PackedFloat32Array()
+	var resolve_omega := PackedFloat32Array()
+	root_omega.resize(bar_count)
+	third_omega.resize(bar_count)
+	fifth_omega.resize(bar_count)
+	resolve_omega.resize(bar_count)
+	for bar_idx: int in bar_count:
+		var r_note := (int(roots[bar_idx]) if bar_idx < roots.size() else 48) + transpose
+		var third := 3 if (bar_idx < qualities.size() and StringName(qualities[bar_idx]) == &"MINOR") else 4
+		root_omega[bar_idx] = _midi_to_hz(r_note) * bar_sec * TAU
+		third_omega[bar_idx] = _midi_to_hz(r_note + third) * bar_sec * TAU
+		fifth_omega[bar_idx] = _midi_to_hz(r_note + 7) * bar_sec * TAU
+		var res_note := r_note + (12 if bar_idx == bar_count - 1 else 7)
+		resolve_omega[bar_idx] = _midi_to_hz(res_note) * two_beat_sec * TAU
+	var pad_env_lut := PackedFloat32Array()
+	var res_env_lut := PackedFloat32Array()
+	pad_env_lut.resize(1024)
+	res_env_lut.resize(1024)
+	for idx: int in 1024:
+		var p := float(idx) / 1024.0
+		pad_env_lut[idx] = minf(p * 12.0, 1.0) * pow(1.0 - p, 0.42) * 0.12
+		res_env_lut[idx] = minf(p * 10.0, 1.0) * pow(1.0 - p, 1.2) * 0.045
+	var beats_per_sample := 1.0 / (float(MIX_RATE) * seconds_per_beat)
+	for sample_index: int in sample_count:
+		var beat := float(sample_index) * beats_per_sample
+		var bar_pos := beat * 0.25
+		var bar_i := int(bar_pos)
+		var bar_index := bar_i % bar_count
+		var bar_phase := bar_pos - float(bar_i)
+		var pad := (
+			sin(bar_phase * root_omega[bar_index]) * 0.48
+			+ sin(bar_phase * third_omega[bar_index]) * 0.28
+			+ sin(bar_phase * fifth_omega[bar_index]) * 0.24
+		) * pad_env_lut[int(bar_phase * 1023.0)]
+		var half_pos := beat * 0.5
+		var half_phase := half_pos - float(int(half_pos))
+		var resolve := sin(half_phase * resolve_omega[bar_index]) * res_env_lut[int(half_phase * 1023.0)]
+		var x := (pad + resolve) * 1.18
+		var x2 := x * x
+		var soft := clampf(x * (27.0 + x2) / (27.0 + 9.0 * x2), -1.0, 1.0)
+		data.encode_s16(sample_index * 2, clampi(int(soft * 32767.0), -32768, 32767))
 	return data
 
 

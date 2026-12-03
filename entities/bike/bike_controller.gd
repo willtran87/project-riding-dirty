@@ -283,6 +283,8 @@ var _takeoff_speed_mps: float = 0.0
 var _takeoff_alignment: float = 1.0
 var _whip_time: float = 0.0
 var _wobble_time: float = 0.0
+var _berm_carve_time: float = 0.0
+var _berm_carve_awarded: bool = false
 var _run_engine_multiplier: float = 1.0
 var _run_grip_multiplier: float = 1.0
 var _session_grip_multiplier: float = 1.0
@@ -522,7 +524,12 @@ func _physics_process(delta: float) -> void:
 					&"takeoff_speed_mps": _takeoff_speed_mps,
 				})
 			if clean_landing and _whip_time >= 0.24:
+				_add_flow(6.0)
 				style_event.emit(&"WHIP", 280)
+				_emit_racecraft_event(&"WHIP", {
+					&"seconds": _whip_time,
+					&"airtime": _airtime,
+				})
 			if intensity >= 0.55 and intensity < 0.9:
 				_wobble_time = maxf(_wobble_time, 1.1)
 		_airtime = 0.0
@@ -722,6 +729,8 @@ func respawn_at(spawn_transform: Transform3D) -> void:
 	_rut_time = 0.0
 	_rut_awarded = false
 	_rut_snapshot.clear()
+	_berm_carve_time = 0.0
+	_berm_carve_awarded = false
 	_skill_zone_id = &""
 	_skill_zone_time = 0.0
 	_skill_zone_resolved = false
@@ -1549,6 +1558,7 @@ func _apply_ground_drive(throttle: float, brake: float, steer: float, lean: floa
 	)
 	_update_slide_state(throttle, brake, steer, planar_speed, delta)
 	_update_rut_state(steer, planar_speed, delta)
+	_update_berm_carve_state(steer, planar_speed, delta)
 	if _slide_active:
 		_target_ground_yaw_rate = clampf(
 			_target_ground_yaw_rate * lerpf(1.0, 1.28, float(_slide_factors.get(&"rotation_factor", 0.0))),
@@ -1580,7 +1590,7 @@ func _apply_ground_drive(throttle: float, brake: float, steer: float, lean: floa
 			var hill_support := 0.0
 			if _front_contact.colliding and uphill_component > 0.0:
 				hill_support = rad_to_deg(uphill_component) / 90.0 * hill_assist_force
-				rear_longitudinal_request += throttle * (
+			rear_longitudinal_request += throttle * (
 				engine_force
 				* _run_engine_multiplier
 				* _gate_launch_drive_multiplier
@@ -1594,6 +1604,8 @@ func _apply_ground_drive(throttle: float, brake: float, steer: float, lean: floa
 			rear_longitudinal_request *= 1.0 - roost_cost
 			var draft_strength := clampf(float(_pack_racecraft_context.get(&"draft_strength", 0.0)), 0.0, 1.0)
 			rear_longitudinal_request += throttle * draft_assist_force * draft_strength
+			if controls_enabled and planar_speed >= 10.0 and throttle >= 0.35 and draft_strength >= 0.22:
+				_add_flow(3.4 * draft_strength * delta)
 			# Traction support only trims excess wheel demand from the previous
 			# physical contact sample. It never adds acceleration or affects Flow.
 			var traction_cut := (
@@ -2386,7 +2398,26 @@ func _apply_landing_momentum(intensity: float) -> void:
 			_takeoff_alignment
 		)
 	landing_multiplier = clampf(landing_multiplier, RACECRAFT_RULES.LANDING_MOMENTUM_MIN, 1.0)
-	if planar.length_squared() > 0.1:
+	var downslope_greased := (
+		controls_enabled
+		and _airtime >= 0.35
+		and intensity >= 0.16
+		and intensity < 0.78
+		and forward.y < -0.09
+		and surface_alignment >= 0.90
+		and travel_alignment >= 0.92
+	)
+	if downslope_greased and planar.length_squared() > 9.0:
+		var bonus_dv := clampf(planar.length() * 0.035, 0.25, 0.95)
+		apply_central_impulse(planar.normalized() * mass * bonus_dv)
+		_add_flow(5.0)
+		_emit_racecraft_event(&"PERFECT_DOWNSLOPE", {
+			&"slope": -forward.y,
+			&"airtime": _airtime,
+			&"intensity": 0.78,
+		})
+		style_event.emit(&"PERFECT DOWNSLOPE", 265)
+	elif planar.length_squared() > 0.1:
 		var momentum_loss := clampf(planar.length() * (1.0 - landing_multiplier), 0.0, 2.6)
 		apply_central_impulse(-planar.normalized() * mass * momentum_loss)
 	_emit_racecraft_event(&"LANDING", {
@@ -2427,6 +2458,26 @@ func _update_rut_state(steer: float, speed: float, delta: float) -> void:
 		_add_flow(4.0)
 		_emit_racecraft_event(&"RUT_RAIL", _rut_snapshot)
 		style_event.emit(&"RUT RAIL", 235)
+
+
+func _update_berm_carve_state(steer: float, speed: float, delta: float) -> void:
+	var berm_strength := clampf(float(_course_racecraft_context.get(&"berm_strength", 0.0)), 0.0, 1.0)
+	if not controls_enabled or berm_strength < 0.22 or speed < 11.0 or absf(steer) < 0.24:
+		if berm_strength < 0.18:
+			_berm_carve_awarded = false
+		_berm_carve_time = maxf(_berm_carve_time - delta * 2.0, 0.0)
+		return
+	if berm_strength >= 0.42 and speed >= 12.5 and absf(steer) >= 0.28:
+		_berm_carve_time += delta
+		if _berm_carve_time >= 0.45 and not _berm_carve_awarded:
+			_berm_carve_awarded = true
+			_add_flow(5.0)
+			_emit_racecraft_event(&"BERM_CARVE", {
+				&"berm_strength": berm_strength,
+				&"speed_mps": speed,
+				&"intensity": 0.68,
+			})
+			style_event.emit(&"BERM CARVE", 230)
 
 
 func _update_skill_line(delta: float) -> void:
@@ -2746,14 +2797,24 @@ func _apply_air_control(steer: float) -> void:
 		level_forward = -global_transform.basis.z.slide(Vector3.UP)
 	if level_forward.length_squared() > 0.01:
 		level_forward = level_forward.normalized()
-		var target_roll := deg_to_rad(maximum_lean_degrees) * steer
+		var whip_boost := 1.12 if absf(steer) >= 0.35 else 1.0
+		var target_roll := deg_to_rad(maximum_lean_degrees * whip_boost) * steer
 		var target_up := Basis(level_forward, target_roll) * Vector3.UP
 		var roll_error := up.cross(target_up).dot(forward)
 		apply_torque(forward * (roll_error * air_roll_stiffness - roll_rate * air_roll_damping))
 	else:
 		apply_torque(forward * -roll_rate * air_roll_damping)
 
-	apply_torque(up * (-steer * air_yaw_torque - yaw_rate * air_yaw_damping))
+	apply_torque(up * (-steer * air_yaw_torque * 1.18 - yaw_rate * air_yaw_damping))
+	var planar_flight := linear_velocity.slide(Vector3.UP)
+	if absf(steer) < 0.14 and planar_flight.length_squared() > 9.0 and level_forward.length_squared() > 0.5:
+		var flight_dir := planar_flight.normalized()
+		var yaw_align_error := atan2(
+			level_forward.cross(flight_dir).dot(Vector3.UP),
+			level_forward.dot(flight_dir)
+		)
+		var release_weight := 1.0 - absf(steer) / 0.14
+		apply_torque(up * yaw_align_error * 1450.0 * release_weight)
 	if _active_flow_mode == RACECRAFT_RULES.FLOW_COMPOSE:
 		# COMPOSE spends Flow on a short physical damping window. It reduces excess
 		# angular energy but never writes orientation or steals deliberate input.

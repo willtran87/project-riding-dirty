@@ -34,12 +34,65 @@ func begin(metadata: Dictionary = {}, interval_usec: int = DEFAULT_SAMPLE_INTERV
 	_recording = true
 
 
+func capture_frame(
+	delta_seconds: float,
+	position: Vector3,
+	rotation: Quaternion,
+	linear_velocity: Vector3,
+	angular_velocity: Vector3,
+	speed_mps: float,
+	progress: float,
+	throttle: float,
+	brake: float,
+	steer: float,
+	preload_input: float
+) -> bool:
+	if not _recording or delta_seconds < 0.0:
+		return false
+	var normalized_rotation := rotation.normalized()
+	if (
+		not position.is_finite()
+		or not normalized_rotation.is_finite()
+		or not linear_velocity.is_finite()
+		or not angular_velocity.is_finite()
+		or not is_finite(speed_mps)
+		or not is_finite(progress)
+	):
+		return false
+	var state := PackedFloat32Array()
+	state.resize(FRAME_COMPONENT_COUNT)
+	state[0] = position.x
+	state[1] = position.y
+	state[2] = position.z
+	state[3] = normalized_rotation.x
+	state[4] = normalized_rotation.y
+	state[5] = normalized_rotation.z
+	state[6] = normalized_rotation.w
+	state[7] = linear_velocity.x
+	state[8] = linear_velocity.y
+	state[9] = linear_velocity.z
+	state[10] = angular_velocity.x
+	state[11] = angular_velocity.y
+	state[12] = angular_velocity.z
+	state[13] = clampf(speed_mps, 0.0, 500.0)
+	state[14] = maxf(progress, 0.0)
+	state[15] = clampf(throttle, 0.0, 1.0)
+	state[16] = clampf(brake, 0.0, 1.0)
+	state[17] = clampf(steer, -1.0, 1.0)
+	state[18] = clampf(preload_input, 0.0, 1.0)
+	return _commit_captured_state(delta_seconds, state)
+
+
 func capture(delta_seconds: float, raw_state: Dictionary) -> bool:
 	if not _recording or delta_seconds < 0.0:
 		return false
 	var state := _normalize_state(raw_state)
 	if state.is_empty():
 		return false
+	return _commit_captured_state(delta_seconds, state)
+
+
+func _commit_captured_state(delta_seconds: float, state: PackedFloat32Array) -> bool:
 	if _previous_state.is_empty():
 		_previous_state = state
 		_append_sample(0, state)

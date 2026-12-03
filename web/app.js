@@ -188,4 +188,31 @@
     if (label) label.textContent = isFullscreen ? 'Exit fullscreen' : 'Fullscreen';
   });
 
+  const warmEnginePayloadsWhenIdle = () => {
+    if (!window.crossOriginIsolated || gameRequested) return;
+    const schedule = typeof window.requestIdleCallback === 'function'
+      ? (cb) => window.requestIdleCallback(cb, { timeout: 1500 })
+      : (cb) => window.setTimeout(cb, 300);
+    schedule(async () => {
+      if (gameRequested) return;
+      try {
+        const response = await fetch('./build-manifest.json', { cache: 'no-store' });
+        if (!response.ok || gameRequested) return;
+        const manifest = await response.json();
+        const assets = manifest && manifest.assets ? manifest.assets : null;
+        if (!assets) return;
+        for (const key of ['wasm', 'pck']) {
+          const file = assets[key] && assets[key].file;
+          if (typeof file === 'string' && file.length > 0 && !gameRequested) {
+            fetch(`./game/${file}`, { priority: 'low' }).catch(() => {});
+          }
+        }
+      } catch (error) {
+        // Optional idle cache warm-up; startGame fetches directly on demand.
+      }
+    });
+  };
+
+  warmEnginePayloadsWhenIdle();
+
 })();
