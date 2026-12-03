@@ -8,7 +8,9 @@ extends Node3D
 ## interpretation of the course.
 
 const SurfaceTextureFactory = preload("res://features/environment/procedural_surface_texture.gd")
-const RED_MESA_CLAY_ALBEDO = preload("res://assets/textures/red_mesa_clay_albedo.png")
+const RED_MESA_CLAY_ALBEDO_PATH := "res://assets/textures/red_mesa_clay_albedo.png"
+const MESA_SURFACE_ASSET_DIRECTORY := "res://assets/generated/mesa_surfaces"
+const ROUTE_INDEX_CELL_SIZE: float = 48.0
 
 const TERRAIN_SIZE := Vector2(440.0, 440.0)
 const TERRAIN_STEP: float = 8.0
@@ -34,6 +36,21 @@ var _track_width: float = 23.0
 var _main_route_surface: Node3D
 var _materials: Dictionary[StringName, StandardMaterial3D] = {}
 var _terrain_noise := FastNoiseLite.new()
+var _route_spatial_buckets: Dictionary = {}
+var _route_grid_min_cell := Vector2i.ZERO
+var _route_grid_cols: int = 0
+var _route_grid_rows: int = 0
+var _route_cell_offsets := PackedInt32Array()
+var _route_cell_segments := PackedInt32Array()
+var _route_seg_starts := PackedVector2Array()
+var _route_seg_deltas := PackedVector2Array()
+var _route_seg_inv_len_sq := PackedFloat32Array()
+var _route_seg_y0 := PackedFloat32Array()
+var _route_seg_dy := PackedFloat32Array()
+var _route_visit_stamp := PackedInt32Array()
+var _route_visit_epoch: int = 0
+var _cactus_arm_link_mesh: BoxMesh
+var _cactus_arm_cylinder_mesh: CylinderMesh
 
 
 func _ready() -> void:
@@ -45,6 +62,7 @@ func _ready() -> void:
 	if _ride_points[0].distance_to(_ride_points[-1]) > 0.02:
 		push_error("Mesa MX catalog route must be a closed loop.")
 		return
+	_build_route_spatial_index()
 	_frames = CourseSurfaceBuilder._build_frames(_ride_points, _track_width, _surface_config())
 	_configure_noise()
 	_create_materials()
@@ -90,7 +108,8 @@ func _create_materials() -> void:
 	_materials[&"terrain"] = _material(Color("844931"), 1.0)
 	_materials[&"track"] = _material(Color("48241c"), 1.0)
 	_materials[&"shoulder"] = _material(Color("ad7550"), 0.98)
-	_materials[&"rut"] = _material(Color("281713"), 1.0)
+	_materials[&"rut"] = _material(Color("241410"), 0.54)
+	_materials[&"rut"].metallic_specular = 0.66
 	_materials[&"rock"] = _material(Color("8f3f2c"), 0.97)
 	_materials[&"rock_dark"] = _material(Color("5b2c26"), 0.99)
 	_materials[&"cream"] = _material(Color("f2d7a0"), 0.72)
@@ -104,7 +123,10 @@ func _create_materials() -> void:
 	_materials[&"cactus"] = _material(Color("416647"), 0.94)
 	_materials[&"skin"] = _material(Color("bd7d5d"), 0.82)
 	_materials[&"spectator_dark"] = _material(Color("23272b"), 0.88)
-	SurfaceTextureFactory.apply(
+	_materials[&"spectator_shirt"] = _material(Color.WHITE, 0.82)
+	_materials[&"spectator_shirt"].vertex_color_use_as_albedo = true
+	_apply_mesa_surface(
+		&"track",
 		_materials[&"track"],
 		# Neutral macro values multiply the authored clay photograph below. This
 		# preserves its fine aggregate while adding broad damp/packed variation.
@@ -116,19 +138,21 @@ func _create_materials() -> void:
 	# Original authored clay detail sits over the generated normal/roughness set.
 	# Keeping geometry and collision procedural preserves the route authority.
 	var clay_macro_texture := _materials[&"track"].albedo_texture
-	_materials[&"track"].albedo_texture = RED_MESA_CLAY_ALBEDO
+	_materials[&"track"].albedo_texture = load(RED_MESA_CLAY_ALBEDO_PATH) as Texture2D
 	_materials[&"track"].albedo_color = Color(0.9, 0.84, 0.78)
 	_materials[&"track"].detail_enabled = true
 	_materials[&"track"].detail_albedo = clay_macro_texture
 	_materials[&"track"].detail_blend_mode = BaseMaterial3D.BLEND_MODE_MUL
-	SurfaceTextureFactory.apply(
+	_apply_mesa_surface(
+		&"shoulder",
 		_materials[&"shoulder"],
 		PackedColorArray([Color("76503c"), Color("a16c4c"), Color("c58b64")]),
 		TERRAIN_SEED + 17,
 		0.035,
 		0.74
 	)
-	SurfaceTextureFactory.apply(
+	_apply_mesa_surface(
+		&"terrain",
 		_materials[&"terrain"],
 		PackedColorArray([Color("5b342a"), Color("7d4934"), Color("a46142"), Color("6c3d30")]),
 		TERRAIN_SEED + 23,
@@ -137,6 +161,28 @@ func _create_materials() -> void:
 	)
 	_materials[&"terrain"].albedo_color = Color(0.78, 0.7, 0.64)
 	_materials[&"shoulder"].albedo_color = Color(0.86, 0.78, 0.68)
+
+
+func _apply_mesa_surface(
+	asset_name: StringName,
+	material: StandardMaterial3D,
+	colors: PackedColorArray,
+	seed: int,
+	frequency: float,
+	uv_scale: float
+) -> void:
+	var textures: Dictionary = {}
+	for map_name: StringName in [&"albedo", &"normal", &"roughness"]:
+		var path := "%s/%s_%s.res" % [MESA_SURFACE_ASSET_DIRECTORY, String(asset_name), String(map_name)]
+		if not ResourceLoader.exists(path):
+			SurfaceTextureFactory.apply(material, colors, seed, frequency, uv_scale)
+			return
+		var texture := load(path) as Texture2D
+		if texture == null:
+			SurfaceTextureFactory.apply(material, colors, seed, frequency, uv_scale)
+			return
+		textures[map_name] = texture
+	SurfaceTextureFactory.apply_texture_set(material, textures, uv_scale)
 
 
 func _build_environment() -> void:
@@ -192,7 +238,9 @@ func _build_environment() -> void:
 	fill.light_energy = 0.1
 	fill.shadow_enabled = false
 	add_child(fill)
-	preload("res://features/environment/district_lighting.gd").apply(environment, sun, fill, &"MESA_MX")
+	var district_lighting := preload("res://features/environment/district_lighting.gd")
+	district_lighting.apply(environment, sun, fill, &"MESA_MX")
+	district_lighting.build_horizon_vista(self, &"MESA_MX")
 
 
 func _build_ground() -> void:
@@ -317,6 +365,15 @@ func _build_containment() -> void:
 	root.set_meta(&"route_derived", true)
 	root.set_meta(&"visible_collision", true)
 	add_child(root)
+	var barrier_size := Vector3(0.82, 0.94, BARRIER_LENGTH)
+	var cream_mesh := BoxMesh.new()
+	cream_mesh.size = barrier_size
+	cream_mesh.material = _materials[&"cream"]
+	var red_mesh := BoxMesh.new()
+	red_mesh.size = barrier_size
+	red_mesh.material = _materials[&"red"]
+	var shared_shape := BoxShape3D.new()
+	shared_shape.size = barrier_size
 	var last_distance := -BARRIER_SPACING
 	var barrier_index := 0
 	var total_distance: float = _frames[-1][&"distance"]
@@ -335,24 +392,27 @@ func _build_containment() -> void:
 		var up: Vector3 = frame[&"up"]
 		var basis := Basis(right, up, -tangent).orthonormalized()
 		for side: float in [-1.0, 1.0]:
-			var material := (
-				_materials[&"cream"]
-				if (barrier_index + int(side > 0.0)) % 2 == 0
-				else _materials[&"red"]
-			)
+			var use_cream := (barrier_index + int(side > 0.0)) % 2 == 0
 			var offset := side * (_track_width * 0.5 + 1.65)
 			var origin: Vector3 = frame[&"position"] + right * offset + up * 0.48
-			var barrier := _add_static_box(
-				root,
-				"Barrier_%04d_%s" % [barrier_index, "R" if side > 0.0 else "L"],
-				Vector3(0.82, 0.94, BARRIER_LENGTH),
-				Transform3D(basis, origin),
-				material,
-				&"BARRIER",
-				0.98,
-				0.0
-			)
+			var barrier := StaticBody3D.new()
+			barrier.name = "Barrier_%04d_%s" % [barrier_index, "R" if side > 0.0 else "L"]
+			barrier.collision_layer = 2
+			barrier.collision_mask = 1
+			barrier.transform = Transform3D(basis, origin)
+			_tag_surface(barrier, &"BARRIER", 0.98, 0.0)
 			barrier.set_meta(&"route_distance", distance)
+			root.add_child(barrier)
+			var visual := MeshInstance3D.new()
+			visual.name = "VisibleCollision"
+			visual.mesh = cream_mesh if use_cream else red_mesh
+			visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			visual.visibility_range_end = 300.0
+			barrier.add_child(visual)
+			var collision := CollisionShape3D.new()
+			collision.name = "VisibleCollisionCollision"
+			collision.shape = shared_shape
+			barrier.add_child(collision)
 		barrier_index += 1
 	root.set_meta(&"barrier_pair_count", barrier_index)
 
@@ -378,26 +438,22 @@ func _build_start_compound() -> void:
 	grid_root.name = "TwelveBikeStagingGrid"
 	grid_root.set_meta(&"staging_slots", 12)
 	add_child(grid_root)
+	var grid_transforms: Array[Transform3D] = []
 	for row: int in 3:
 		var row_frame := _frame_at_distance(4.5 + float(row) * 4.4)
 		var row_transform := _frame_transform(row_frame)
-		_add_visual_box(
-			grid_root,
-			"GridRow%02d" % row,
-			Vector3(_track_width - 1.4, 0.022, 0.24),
-			Transform3D(row_transform.basis, row_transform.origin + (row_frame[&"up"] as Vector3) * 0.095),
-			_materials[&"cream"]
-		)
+		grid_transforms.append(Transform3D(
+			row_transform.basis * Basis.from_scale(Vector3(_track_width - 1.4, 0.022, 0.24)),
+			row_transform.origin + (row_frame[&"up"] as Vector3) * 0.095
+		))
 		for divider: int in 5:
 			var lateral := -(_track_width - 1.8) * 0.5 + float(divider) * (_track_width - 1.8) / 4.0
 			var divider_origin: Vector3 = row_transform.origin + (row_frame[&"right"] as Vector3) * lateral + (row_frame[&"up"] as Vector3) * 0.095
-			_add_visual_box(
-				grid_root,
-				"GridDivider_%02d_%02d" % [row, divider],
-				Vector3(0.12, 0.024, 3.25),
-				Transform3D(row_transform.basis, divider_origin + (row_frame[&"tangent"] as Vector3) * 1.5),
-				_materials[&"cream"]
-			)
+			grid_transforms.append(Transform3D(
+				row_transform.basis * Basis.from_scale(Vector3(0.12, 0.024, 3.25)),
+				divider_origin + (row_frame[&"tangent"] as Vector3) * 1.5
+			))
+	_add_box_multimesh(grid_root, "GridMarksBatch", grid_transforms, _materials[&"cream"], 220.0)
 
 
 func _build_checkpoint_gantries() -> void:
@@ -444,6 +500,8 @@ func _build_jump_and_rhythm_dressing() -> void:
 	root.set_meta(&"jump_package_count", jump_zones.size())
 
 	var stake_index := 0
+	var yellow_stakes: Array[Transform3D] = []
+	var cream_stakes: Array[Transform3D] = []
 	for zone_value: Variant in RHYTHM_DRESSING:
 		var zone := zone_value as Dictionary
 		var start := float(zone[&"start"])
@@ -453,18 +511,18 @@ func _build_jump_and_rhythm_dressing() -> void:
 		while distance <= start + length:
 			var frame := _frame_at_distance(distance)
 			var basis_transform := _frame_transform(frame)
+			var scaled_basis := basis_transform.basis * Basis.from_scale(Vector3(0.15, 1.25, 0.15))
 			for side: float in [-1.0, 1.0]:
 				var offset := side * (_track_width * 0.5 + 1.25)
 				var origin: Vector3 = frame[&"position"] + (frame[&"right"] as Vector3) * offset + (frame[&"up"] as Vector3) * 0.68
-				_add_visual_box(
-					root,
-					"RhythmStake_%03d_%s" % [stake_index, "R" if side > 0.0 else "L"],
-					Vector3(0.15, 1.25, 0.15),
-					Transform3D(basis_transform.basis, origin),
-					_materials[&"yellow"] if stake_index % 2 == 0 else _materials[&"cream"]
-				)
+				if stake_index % 2 == 0:
+					yellow_stakes.append(Transform3D(scaled_basis, origin))
+				else:
+					cream_stakes.append(Transform3D(scaled_basis, origin))
 			stake_index += 1
 			distance += spacing
+	_add_box_multimesh(root, "RhythmStakesYellow", yellow_stakes, _materials[&"yellow"], 260.0)
+	_add_box_multimesh(root, "RhythmStakesCream", cream_stakes, _materials[&"cream"], 260.0)
 	root.set_meta(&"rhythm_stake_pair_count", stake_index)
 
 
@@ -493,6 +551,10 @@ func _build_spectator_zones() -> void:
 	var ratios := PackedFloat32Array([0.045, 0.15, 0.29, 0.43, 0.58, 0.72, 0.86, 0.95])
 	var palette := [Color("db4c3f"), Color("e9a73c"), Color("3f82a9"), Color("70a15a"), Color("d7d2ba"), Color("985ea6")]
 	var spectator_index := 0
+	var body_transforms: Array[Transform3D] = []
+	var body_colors: Array[Color] = []
+	var head_transforms: Array[Transform3D] = []
+	var leg_transforms: Array[Transform3D] = []
 	for group_index: int in ratios.size():
 		var frame := _frame_at_distance(total_distance * ratios[group_index])
 		var side := -1.0 if group_index % 2 == 0 else 1.0
@@ -503,14 +565,61 @@ func _build_spectator_zones() -> void:
 			var outward := side * (_track_width * 0.5 + 7.3 + float(member_index % 2) * 1.2)
 			var position: Vector3 = frame[&"position"] + right * outward + tangent * along
 			position.y = _terrain_height_at(position.x, position.z)
-			_add_spectator(
-				root,
-				"Spectator%03d" % spectator_index,
-				position,
-				frame[&"position"],
-				palette[(spectator_index + group_index) % palette.size()]
+			var look_direction: Vector3 = (frame[&"position"] as Vector3) - position
+			look_direction.y = 0.0
+			var spec_basis := (
+				Basis.looking_at(look_direction.normalized(), Vector3.UP)
+				if look_direction.length_squared() > 0.01
+				else Basis.IDENTITY
 			)
+			var spec_xform := Transform3D(spec_basis, position)
+			body_transforms.append(spec_xform * Transform3D(Basis.IDENTITY, Vector3(0.0, 1.45, 0.0)))
+			body_colors.append(palette[(spectator_index + group_index) % palette.size()])
+			head_transforms.append(spec_xform * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.28, 0.0)))
+			leg_transforms.append(spec_xform * Transform3D(Basis.from_scale(Vector3(0.18, 0.9, 0.2)), Vector3(-0.14, 0.48, 0.0)))
+			leg_transforms.append(spec_xform * Transform3D(Basis.from_scale(Vector3(0.18, 0.9, 0.2)), Vector3(0.14, 0.48, 0.0)))
 			spectator_index += 1
+	var body_mesh := CylinderMesh.new()
+	body_mesh.top_radius = 0.28
+	body_mesh.bottom_radius = 0.28
+	body_mesh.height = 1.15
+	body_mesh.radial_segments = 8
+	body_mesh.material = _materials[&"spectator_shirt"]
+	var body_mm := MultiMesh.new()
+	body_mm.transform_format = MultiMesh.TRANSFORM_3D
+	body_mm.use_colors = true
+	body_mm.mesh = body_mesh
+	body_mm.instance_count = body_transforms.size()
+	for idx: int in body_transforms.size():
+		body_mm.set_instance_transform(idx, body_transforms[idx])
+		body_mm.set_instance_color(idx, body_colors[idx])
+	var body_inst := MultiMeshInstance3D.new()
+	body_inst.name = "SpectatorBodies"
+	body_inst.multimesh = body_mm
+	body_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body_inst.visibility_range_end = 280.0
+	root.add_child(body_inst)
+
+	var head_mesh := SphereMesh.new()
+	head_mesh.radius = 0.28
+	head_mesh.height = 0.56
+	head_mesh.radial_segments = 10
+	head_mesh.rings = 6
+	head_mesh.material = _materials[&"skin"]
+	var head_mm := MultiMesh.new()
+	head_mm.transform_format = MultiMesh.TRANSFORM_3D
+	head_mm.mesh = head_mesh
+	head_mm.instance_count = head_transforms.size()
+	for idx: int in head_transforms.size():
+		head_mm.set_instance_transform(idx, head_transforms[idx])
+	var head_inst := MultiMeshInstance3D.new()
+	head_inst.name = "SpectatorHeads"
+	head_inst.multimesh = head_mm
+	head_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	head_inst.visibility_range_end = 280.0
+	root.add_child(head_inst)
+
+	_add_box_multimesh(root, "SpectatorLegs", leg_transforms, _materials[&"spectator_dark"], 280.0)
 	root.set_meta(&"spectator_count", spectator_index)
 
 
@@ -617,9 +726,15 @@ func _build_event_paddock() -> void:
 	var root := Node3D.new()
 	root.name = "RedMesaEventPaddock"
 	add_child(root)
-	var canopy_materials: Array[StandardMaterial3D] = [
-		_materials[&"red"], _materials[&"blue"], _materials[&"yellow"],
-	]
+	var canopy_keys: Array[StringName] = [&"red", &"blue", &"yellow"]
+	var box_batches: Dictionary = {
+		&"red": [] as Array[Transform3D],
+		&"blue": [] as Array[Transform3D],
+		&"yellow": [] as Array[Transform3D],
+		&"metal": [] as Array[Transform3D],
+		&"cream": [] as Array[Transform3D],
+		&"black": [] as Array[Transform3D],
+	}
 	for station_index: int in 5:
 		var distance := 30.0 + float(station_index) * 13.5
 		var frame := _frame_at_distance(distance)
@@ -635,15 +750,20 @@ func _build_event_paddock() -> void:
 		station.name = "PaddockStation%02d" % station_index
 		station.transform = Transform3D(basis, center)
 		root.add_child(station)
-		var canopy_material := canopy_materials[station_index % canopy_materials.size()]
-		_add_visual_box(station, "Canopy", Vector3(8.6, 0.28, 5.8), Transform3D(Basis.IDENTITY, Vector3(0.0, 4.15, 0.0)), canopy_material)
+		var station_xform := station.transform
+		var canopy_key := canopy_keys[station_index % canopy_keys.size()]
+		(box_batches[canopy_key] as Array).append(station_xform * Transform3D(Basis.from_scale(Vector3(8.6, 0.28, 5.8)), Vector3(0.0, 4.15, 0.0)))
 		for x: float in [-3.9, 3.9]:
 			for z: float in [-2.45, 2.45]:
-				_add_visual_box(station, "CanopyPost_%d_%d" % [int(x), int(z)], Vector3(0.16, 4.1, 0.16), Transform3D(Basis.IDENTITY, Vector3(x, 2.05, z)), _materials[&"metal"])
-		_add_visual_box(station, "ServiceVan", Vector3(5.4, 2.5, 2.8), Transform3D(Basis.IDENTITY, Vector3(side * -5.6, 1.25, 0.4)), _materials[&"cream"])
-		_add_visual_box(station, "VanStripe", Vector3(5.48, 0.52, 2.86), Transform3D(Basis.IDENTITY, Vector3(side * -5.6, 1.5, 0.4)), canopy_material)
-		_add_visual_box(station, "PitBoard", Vector3(2.4, 1.25, 0.12), Transform3D(Basis.IDENTITY, Vector3(0.0, 2.55, -3.0)), _materials[&"black"])
+				(box_batches[&"metal"] as Array).append(station_xform * Transform3D(Basis.from_scale(Vector3(0.16, 4.1, 0.16)), Vector3(x, 2.05, z)))
+		(box_batches[&"cream"] as Array).append(station_xform * Transform3D(Basis.from_scale(Vector3(5.4, 2.5, 2.8)), Vector3(side * -5.6, 1.25, 0.4)))
+		(box_batches[canopy_key] as Array).append(station_xform * Transform3D(Basis.from_scale(Vector3(5.48, 0.52, 2.86)), Vector3(side * -5.6, 1.5, 0.4)))
+		(box_batches[&"black"] as Array).append(station_xform * Transform3D(Basis.from_scale(Vector3(2.4, 1.25, 0.12)), Vector3(0.0, 2.55, -3.0)))
 		_add_gate_label(station, "PIT %02d" % (station_index + 1), Vector3(0.0, 2.55, -3.08), Color("ffe1a6"), 24)
+	for mat_key: StringName in box_batches:
+		var batch_transforms: Array[Transform3D] = []
+		batch_transforms.assign(box_batches[mat_key] as Array)
+		_add_box_multimesh(root, "PaddockBatch_%s" % String(mat_key), batch_transforms, _materials[mat_key], 320.0)
 	root.set_meta(&"paddock_station_count", 5)
 
 
@@ -681,11 +801,40 @@ func _build_cactus(parent: Node3D, node_name: String, position: Vector3, scale_f
 	parent.add_child(cactus)
 	var trunk_height := 3.2 * scale_factor
 	_add_body_cylinder(cactus, "Trunk", 0.28 * scale_factor, trunk_height, Vector3(0.0, trunk_height * 0.5, 0.0), _materials[&"cactus"])
+	if _cactus_arm_link_mesh == null:
+		_cactus_arm_link_mesh = BoxMesh.new()
+		_cactus_arm_link_mesh.size = Vector3.ONE
+		_cactus_arm_link_mesh.material = _materials[&"cactus"]
+	if _cactus_arm_cylinder_mesh == null:
+		_cactus_arm_cylinder_mesh = CylinderMesh.new()
+		_cactus_arm_cylinder_mesh.top_radius = 1.0
+		_cactus_arm_cylinder_mesh.bottom_radius = 1.0
+		_cactus_arm_cylinder_mesh.height = 1.0
+		_cactus_arm_cylinder_mesh.radial_segments = 8
+		_cactus_arm_cylinder_mesh.material = _materials[&"cactus"]
 	for side: float in [-1.0, 1.0]:
 		var arm_height := 1.35 * scale_factor
 		var arm_x := side * 0.58 * scale_factor
-		_add_visual_box(cactus, "ArmLink%s" % ("R" if side > 0.0 else "L"), Vector3(0.7 * scale_factor, 0.22 * scale_factor, 0.22 * scale_factor), Transform3D(Basis.IDENTITY, Vector3(side * 0.38 * scale_factor, trunk_height * 0.58, 0.0)), _materials[&"cactus"])
-		_add_visual_cylinder(cactus, "Arm%s" % ("R" if side > 0.0 else "L"), 0.19 * scale_factor, arm_height, Transform3D(Basis.IDENTITY, Vector3(arm_x, trunk_height * 0.58 + arm_height * 0.5, 0.0)), _materials[&"cactus"], 8)
+		var link_inst := MeshInstance3D.new()
+		link_inst.name = "ArmLink%s" % ("R" if side > 0.0 else "L")
+		link_inst.mesh = _cactus_arm_link_mesh
+		link_inst.transform = Transform3D(
+			Basis.from_scale(Vector3(0.7 * scale_factor, 0.22 * scale_factor, 0.22 * scale_factor)),
+			Vector3(side * 0.38 * scale_factor, trunk_height * 0.58, 0.0)
+		)
+		link_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		link_inst.visibility_range_end = 300.0
+		cactus.add_child(link_inst)
+		var arm_inst := MeshInstance3D.new()
+		arm_inst.name = "Arm%s" % ("R" if side > 0.0 else "L")
+		arm_inst.mesh = _cactus_arm_cylinder_mesh
+		arm_inst.transform = Transform3D(
+			Basis.from_scale(Vector3(0.19 * scale_factor, arm_height, 0.19 * scale_factor)),
+			Vector3(arm_x, trunk_height * 0.58 + arm_height * 0.5, 0.0)
+		)
+		arm_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		arm_inst.visibility_range_end = 300.0
+		cactus.add_child(arm_inst)
 
 
 func _build_track_lighting() -> void:
@@ -711,20 +860,31 @@ func _build_track_lighting() -> void:
 		root.add_child(light)
 
 
-func _add_spectator(parent: Node3D, node_name: String, position: Vector3, target: Vector3, shirt_color: Color) -> void:
-	var spectator := Node3D.new()
-	spectator.name = node_name
-	spectator.position = position
-	var look_direction := target - position
-	look_direction.y = 0.0
-	if look_direction.length_squared() > 0.01:
-		spectator.basis = Basis.looking_at(look_direction.normalized(), Vector3.UP)
-	parent.add_child(spectator)
-	var shirt := _material(shirt_color, 0.82)
-	_add_visual_cylinder(spectator, "Body", 0.28, 1.15, Transform3D(Basis.IDENTITY, Vector3(0.0, 1.45, 0.0)), shirt, 8)
-	_add_visual_sphere(spectator, "Head", 0.28, Vector3(0.0, 2.28, 0.0), _materials[&"skin"])
-	_add_visual_box(spectator, "LeftLeg", Vector3(0.18, 0.9, 0.2), Transform3D(Basis.IDENTITY, Vector3(-0.14, 0.48, 0.0)), _materials[&"spectator_dark"])
-	_add_visual_box(spectator, "RightLeg", Vector3(0.18, 0.9, 0.2), Transform3D(Basis.IDENTITY, Vector3(0.14, 0.48, 0.0)), _materials[&"spectator_dark"])
+func _add_box_multimesh(
+	parent: Node3D,
+	node_name: String,
+	transforms: Array[Transform3D],
+	material: Material,
+	visibility_end: float = 0.0
+) -> void:
+	if transforms.is_empty():
+		return
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE
+	box.material = material
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = box
+	multimesh.instance_count = transforms.size()
+	for idx: int in transforms.size():
+		multimesh.set_instance_transform(idx, transforms[idx])
+	var instance := MultiMeshInstance3D.new()
+	instance.name = node_name
+	instance.multimesh = multimesh
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if visibility_end > 0.0:
+		instance.visibility_range_end = visibility_end
+	parent.add_child(instance)
 
 
 func _frame_at_distance(requested_distance: float) -> Dictionary:
@@ -782,8 +942,10 @@ func _terrain_height_at(x: float, z: float) -> float:
 	var base_height := 0.25 + broad_noise * 0.82 + detail_noise * 0.22 + z * 0.0016
 	var radial_ratio := Vector2(x, z).length() / (TERRAIN_SIZE.x * 0.5)
 	base_height += smoothstep(0.76, 1.0, radial_ratio) * 6.5
-	var sample := _nearest_route_sample(x, z)
+	var sample := _nearest_route_sample(x, z, 43.0)
 	var route_distance: float = sample[&"distance"]
+	if route_distance >= 42.0:
+		return base_height
 	var route_height: float = sample[&"height"]
 	var route_blend := 1.0 - smoothstep(18.0, 42.0, route_distance)
 	var route_bed := route_height - TERRAIN_ROUTE_CLEARANCE
@@ -795,20 +957,133 @@ func _terrain_height_at(x: float, z: float) -> float:
 	return height
 
 
-func _nearest_route_sample(x: float, z: float) -> Dictionary:
+func _build_route_spatial_index() -> void:
+	_route_spatial_buckets.clear()
+	var seg_count := maxi(_ride_points.size() - 1, 0)
+	_route_seg_starts.resize(seg_count)
+	_route_seg_deltas.resize(seg_count)
+	_route_seg_inv_len_sq.resize(seg_count)
+	_route_seg_y0.resize(seg_count)
+	_route_seg_dy.resize(seg_count)
+	_route_visit_stamp.resize(seg_count)
+	_route_visit_stamp.fill(0)
+	_route_visit_epoch = 0
+	if seg_count == 0:
+		_route_grid_cols = 0
+		_route_grid_rows = 0
+		_route_cell_offsets.clear()
+		_route_cell_segments.clear()
+		return
+	var min_cx := 2147483647
+	var min_cy := 2147483647
+	var max_cx := -2147483648
+	var max_cy := -2147483648
+	for index: int in seg_count:
+		var start := _ride_points[index]
+		var finish := _ride_points[index + 1]
+		var s2 := Vector2(start.x, start.z)
+		var d2 := Vector2(finish.x - start.x, finish.z - start.z)
+		_route_seg_starts[index] = s2
+		_route_seg_deltas[index] = d2
+		_route_seg_inv_len_sq[index] = 1.0 / maxf(d2.length_squared(), 0.001)
+		_route_seg_y0[index] = start.y
+		_route_seg_dy[index] = finish.y - start.y
+		var c0x := floori(minf(start.x, finish.x) / ROUTE_INDEX_CELL_SIZE)
+		var c0y := floori(minf(start.z, finish.z) / ROUTE_INDEX_CELL_SIZE)
+		var c1x := floori(maxf(start.x, finish.x) / ROUTE_INDEX_CELL_SIZE)
+		var c1y := floori(maxf(start.z, finish.z) / ROUTE_INDEX_CELL_SIZE)
+		min_cx = mini(min_cx, c0x)
+		min_cy = mini(min_cy, c0y)
+		max_cx = maxi(max_cx, c1x)
+		max_cy = maxi(max_cy, c1y)
+	_route_grid_min_cell = Vector2i(min_cx, min_cy)
+	_route_grid_cols = max_cx - min_cx + 1
+	_route_grid_rows = max_cy - min_cy + 1
+	var cell_count := _route_grid_cols * _route_grid_rows
+	var counts := PackedInt32Array()
+	counts.resize(cell_count)
+	counts.fill(0)
+	for index: int in seg_count:
+		var start := _ride_points[index]
+		var finish := _ride_points[index + 1]
+		var c0x := floori(minf(start.x, finish.x) / ROUTE_INDEX_CELL_SIZE) - min_cx
+		var c0y := floori(minf(start.z, finish.z) / ROUTE_INDEX_CELL_SIZE) - min_cy
+		var c1x := floori(maxf(start.x, finish.x) / ROUTE_INDEX_CELL_SIZE) - min_cx
+		var c1y := floori(maxf(start.z, finish.z) / ROUTE_INDEX_CELL_SIZE) - min_cy
+		for cy: int in range(c0y, c1y + 1):
+			var row_off := cy * _route_grid_cols
+			for cx: int in range(c0x, c1x + 1):
+				counts[row_off + cx] += 1
+	_route_cell_offsets.resize(cell_count + 1)
+	var running := 0
+	for c_idx: int in cell_count:
+		_route_cell_offsets[c_idx] = running
+		running += counts[c_idx]
+	_route_cell_offsets[cell_count] = running
+	_route_cell_segments.resize(running)
+	var write_heads := _route_cell_offsets.duplicate()
+	for index: int in seg_count:
+		var start := _ride_points[index]
+		var finish := _ride_points[index + 1]
+		var c0x := floori(minf(start.x, finish.x) / ROUTE_INDEX_CELL_SIZE) - min_cx
+		var c0y := floori(minf(start.z, finish.z) / ROUTE_INDEX_CELL_SIZE) - min_cy
+		var c1x := floori(maxf(start.x, finish.x) / ROUTE_INDEX_CELL_SIZE) - min_cx
+		var c1y := floori(maxf(start.z, finish.z) / ROUTE_INDEX_CELL_SIZE) - min_cy
+		for cy: int in range(c0y, c1y + 1):
+			var row_off := cy * _route_grid_cols
+			for cx: int in range(c0x, c1x + 1):
+				var cell_flat := row_off + cx
+				var dst := write_heads[cell_flat]
+				_route_cell_segments[dst] = index
+				write_heads[cell_flat] = dst + 1
+
+
+func _nearest_route_sample(x: float, z: float, max_interest_distance: float = INF) -> Dictionary:
 	var point := Vector2(x, z)
 	var best_distance_squared := INF
 	var best_height := 0.0
-	for index: int in _ride_points.size() - 1:
-		var start_3d := _ride_points[index]
-		var finish_3d := _ride_points[index + 1]
-		var start := Vector2(start_3d.x, start_3d.z)
-		var segment := Vector2(finish_3d.x, finish_3d.z) - start
-		var weight := clampf((point - start).dot(segment) / maxf(segment.length_squared(), 0.001), 0.0, 1.0)
+	if _route_grid_cols > 0 and _route_grid_rows > 0:
+		var base_cx := floori(x / ROUTE_INDEX_CELL_SIZE) - _route_grid_min_cell.x
+		var base_cy := floori(z / ROUTE_INDEX_CELL_SIZE) - _route_grid_min_cell.y
+		var window_radius := 1 if max_interest_distance <= ROUTE_INDEX_CELL_SIZE else 2
+		var c0x := maxi(base_cx - window_radius, 0)
+		var c1x := mini(base_cx + window_radius, _route_grid_cols - 1)
+		var c0y := maxi(base_cy - window_radius, 0)
+		var c1y := mini(base_cy + window_radius, _route_grid_rows - 1)
+		if c0x <= c1x and c0y <= c1y:
+			_route_visit_epoch += 1
+			var epoch := _route_visit_epoch
+			for cy: int in range(c0y, c1y + 1):
+				var row_off := cy * _route_grid_cols
+				for cx: int in range(c0x, c1x + 1):
+					var cell_flat := row_off + cx
+					var seg_start := _route_cell_offsets[cell_flat]
+					var seg_end := _route_cell_offsets[cell_flat + 1]
+					for cursor: int in range(seg_start, seg_end):
+						var index := _route_cell_segments[cursor]
+						if _route_visit_stamp[index] == epoch:
+							continue
+						_route_visit_stamp[index] = epoch
+						var start := _route_seg_starts[index]
+						var segment := _route_seg_deltas[index]
+						var weight := clampf((point - start).dot(segment) * _route_seg_inv_len_sq[index], 0.0, 1.0)
+						var distance_squared := point.distance_squared_to(start + segment * weight)
+						if distance_squared < best_distance_squared:
+							best_distance_squared = distance_squared
+							best_height = _route_seg_y0[index] + _route_seg_dy[index] * weight
+		if max_interest_distance <= ROUTE_INDEX_CELL_SIZE:
+			return {&"distance": sqrt(best_distance_squared) if best_distance_squared < INF else INF, &"height": best_height}
+		var guaranteed_radius := ROUTE_INDEX_CELL_SIZE * 2.0
+		if best_distance_squared <= guaranteed_radius * guaranteed_radius:
+			return {&"distance": sqrt(best_distance_squared), &"height": best_height}
+	for index: int in _route_seg_starts.size():
+		var start := _route_seg_starts[index]
+		var segment := _route_seg_deltas[index]
+		var weight := clampf((point - start).dot(segment) * _route_seg_inv_len_sq[index], 0.0, 1.0)
 		var distance_squared := point.distance_squared_to(start + segment * weight)
 		if distance_squared < best_distance_squared:
 			best_distance_squared = distance_squared
-			best_height = lerpf(start_3d.y, finish_3d.y, weight)
+			best_height = _route_seg_y0[index] + _route_seg_dy[index] * weight
 	return {&"distance": sqrt(best_distance_squared), &"height": best_height}
 
 

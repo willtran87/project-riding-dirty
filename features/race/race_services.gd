@@ -195,20 +195,19 @@ func initialize(race_controller: RaceController, player_bike: DirtBikeController
 
 func _physics_process(delta: float) -> void:
 	if _recorder.is_recording() and not get_tree().paused and is_instance_valid(bike):
-		_recorder.capture(delta, {
-			"position": bike.global_position,
-			"rotation": bike.global_transform.basis.get_rotation_quaternion(),
-			"linear_velocity": bike.linear_velocity,
-			"angular_velocity": bike.angular_velocity,
-			"speed_mps": bike.get_speed_mps(),
-			"progress": race.get_recording_progress() if race != null else 0.0,
-			"input": {
-				"throttle": InputRouter.get_throttle(),
-				"brake": InputRouter.get_brake(),
-				"steer": InputRouter.get_steer(),
-				"preload": 1.0 if InputRouter.is_preload_pressed() else 0.0,
-			},
-		})
+		_recorder.capture_frame(
+			delta,
+			bike.global_position,
+			bike.global_transform.basis.get_rotation_quaternion(),
+			bike.linear_velocity,
+			bike.angular_velocity,
+			bike.get_speed_mps(),
+			race.get_recording_progress() if race != null else 0.0,
+			InputRouter.get_throttle(),
+			InputRouter.get_brake(),
+			InputRouter.get_steer(),
+			1.0 if InputRouter.is_preload_pressed() else 0.0
+		)
 	if _replay_active and not get_tree().paused:
 		_update_replay(delta)
 	if _photo_mode:
@@ -1424,8 +1423,26 @@ static func apply_visual_quality_to_scene(scene_root: Node, resolved: Dictionary
 				light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		else:
 			light.shadow_enabled = authored_enabled
-			light.directional_shadow_max_distance = authored_distance
-			light.directional_shadow_mode = authored_mode as DirectionalLight3D.ShadowMode
+			if light.shadow_enabled:
+				if mode == &"PERFORMANCE":
+					light.directional_shadow_max_distance = minf(authored_distance, 140.0)
+					light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+				elif mode == &"BALANCED":
+					light.directional_shadow_max_distance = minf(authored_distance, 260.0)
+					light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+				else:
+					light.directional_shadow_max_distance = authored_distance
+					light.directional_shadow_mode = authored_mode as DirectionalLight3D.ShadowMode
+	var enable_glow := mode != &"PERFORMANCE" and not bool(resolved.get(&"reduced_particles", false))
+	for raw_env: Node in scene_root.find_children("*", "WorldEnvironment", true, false):
+		var world_env := raw_env as WorldEnvironment
+		if world_env == null or world_env.environment == null:
+			continue
+		if not world_env.has_meta(&"_authored_glow_enabled"):
+			world_env.set_meta(&"_authored_glow_enabled", world_env.environment.glow_enabled)
+		world_env.environment.glow_enabled = (
+			bool(world_env.get_meta(&"_authored_glow_enabled", false)) and enable_glow
+		)
 
 	var particle_ratio := float(resolved.get(&"particle_ratio", 1.0))
 	var weather_particle_ratio := float(resolved.get(&"weather_particle_ratio", particle_ratio))

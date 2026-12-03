@@ -184,6 +184,11 @@ var _track_id: StringName = CourseCatalog.QUARRY_ID
 var _track_points := PackedVector3Array()
 var _distances := PackedFloat32Array()
 var _track_length: float = 0.0
+var _rider_seg_hints := PackedInt32Array()
+var _cached_pose_progress := PackedFloat32Array()
+var _cached_pose_lane := PackedFloat32Array()
+var _cached_pose_pos := PackedVector3Array()
+var _cached_pose_fwd := PackedVector3Array()
 var _lane_limit: float = 4.0
 var _racecraft_lane_limit: float = 4.0
 var _authoritative_surface_root: Node3D
@@ -223,6 +228,7 @@ var _retention_contract: Dictionary = {}
 var _surface_queries_this_tick: int = 0
 var _surface_queries_peak: int = 0
 var _surface_query := PhysicsRayQueryParameters3D.new()
+var _authoritative_collider_cache: Dictionary = {}
 ## Dedicated simulations and server-side race adjudication can disable the
 ## expensive visual/audio shell while retaining the exact production race AI.
 ## Playable sessions leave this enabled.
@@ -288,6 +294,7 @@ func configure(
 		and _track_points[0].distance_to(_track_points[-1]) <= 0.02
 	)
 	_authoritative_surface_root = authoritative_surface_root
+	_authoritative_collider_cache.clear()
 	# The recovered field races five 2.5 m slots centered at -5..+5 m. Wider
 	# ribbons should provide recovery room for the player, not disperse opponents
 	# so far across the shoulders that overtakes and bar contact disappear.
@@ -303,10 +310,13 @@ func configure(
 		RACECRAFT_MAX_HALF_WIDTH
 	)
 	_distances.resize(_track_points.size())
+	if not _distances.is_empty():
+		_distances[0] = 0.0
 	_track_length = 0.0
 	for index: int in range(1, _track_points.size()):
 		_track_length += _track_points[index - 1].distance_to(_track_points[index])
 		_distances[index] = _track_length
+	_invalidate_rider_pose_caches()
 	reset_grid()
 
 
@@ -872,9 +882,9 @@ func _update_player_racecraft_context(delta: float) -> void:
 			continue
 		var rider_total := _state_total_progress(state)
 		var progress_gap := rider_total - player_total
-		var rider_pose := _racecraft_pose_for_state(state)
-		var rider_position: Vector3 = rider_pose[&"position"]
-		var rider_forward: Vector3 = rider_pose[&"forward"]
+		_ensure_cached_rider_pose(index, state)
+		var rider_position := _cached_pose_pos[index]
+		var rider_forward := _cached_pose_fwd[index]
 		var lateral_gap := absf(float(state.get(&"lane", 0.0)) - _player_lane)
 		var proximity_pressure := (
 			(1.0 - smoothstep(1.2, 5.0, absf(progress_gap)))
@@ -1528,7 +1538,7 @@ func _integrate_rider_state(index: int, player_speed: float, delta: float) -> vo
 	state[&"late_pressure_mps"] = late_pressure_mps
 	state[&"close_attack_mps"] = close_attack_mps
 	_record_pressure_metrics(state, late_pressure_mps, close_attack_mps, delta)
-	var section_speed_factor := _section_speed_factor(state)
+	var section_speed_factor := _section_speed_factor_for_rider(index, state)
 	state[&"section_speed_factor"] = section_speed_factor
 	_record_section_consequences(state, section_speed_factor, delta)
 	var flow_boost_mps := _update_opponent_flow(index, state, progress_gap, player_speed, delta)
@@ -1662,8 +1672,9 @@ func _plan_reference_line(index: int, state: Dictionary) -> void:
 		0.45 + _event_unit(index, event_index, 3.3) * 0.35
 	) * float(state.get(&"tactical_reaction_scale", 1.0))
 	var progress := clampf(float(state[&"progress"]), 0.0, _track_length)
-	var current_segment := _segment_for_distance(progress)
-	var future_segment := _segment_for_distance(minf(progress + LINE_LOOK_AHEAD_METERS, _track_length))
+	var current_segment := _segment_for_distance_hinted(progress, _rider_seg_hints[index])
+	_rider_seg_hints[index] = current_segment
+	var future_segment := _segment_for_distance_hinted(minf(progress + LINE_LOOK_AHEAD_METERS, _track_length), current_segment)
 	var tangent := _flat_tangent_for_segment(current_segment)
 	var future_tangent := _flat_tangent_for_segment(future_segment)
 	var signed_turn := tangent.cross(future_tangent).dot(Vector3.UP)
@@ -2341,9 +2352,9 @@ func _close_trailing_attack_mps(index: int, state: Dictionary, player_speed: flo
 		state[&"draft_strength"] = 0.0
 		return 0.0
 	var rider_total := _state_total_progress(state)
-	var follower_pose := _racecraft_pose_for_state(state)
-	var follower_position: Vector3 = follower_pose[&"position"]
-	var follower_forward: Vector3 = follower_pose[&"forward"]
+	_ensure_cached_rider_pose(index, state)
+	var follower_position := _cached_pose_pos[index]
+	var follower_forward := _cached_pose_fwd[index]
 	var best_draft := 0.0
 	var nearest_speed := 0.0
 	for other_index: int in _riders.size():
@@ -2355,12 +2366,12 @@ func _close_trailing_attack_mps(index: int, state: Dictionary, player_speed: flo
 		var gap := _state_total_progress(other) - rider_total
 		if gap <= 0.35 or gap > RACECRAFT_RULES.DRAFT_MAX_DISTANCE + 1.0:
 			continue
-		var leader_pose := _racecraft_pose_for_state(other)
+		_ensure_cached_rider_pose(other_index, other)
 		var strength := RACECRAFT_RULES.draft_strength(
 			follower_position,
 			follower_forward,
-			leader_pose[&"position"],
-			leader_pose[&"forward"]
+			_cached_pose_pos[other_index],
+			_cached_pose_fwd[other_index]
 		)
 		if strength > best_draft:
 			best_draft = strength
@@ -2702,11 +2713,21 @@ func _player_racecraft_pose() -> Dictionary:
 
 
 func _section_speed_factor(state: Dictionary) -> float:
+	return _section_speed_factor_for_rider(-1, state)
+
+
+func _section_speed_factor_for_rider(rider_index: int, state: Dictionary) -> float:
 	if _track_length <= 0.001:
 		return 1.0
 	var progress := clampf(float(state.get(&"progress", 0.0)), 0.0, _track_length)
-	var current_tangent := _smoothed_tangent_for_distance(progress)
-	var future_tangent := _smoothed_tangent_for_distance(minf(progress + 22.0, _track_length))
+	var hint := _rider_seg_hints[rider_index] if rider_index >= 0 and rider_index < _rider_seg_hints.size() else 0
+	var seg := _segment_for_distance_hinted(progress, hint)
+	if rider_index >= 0 and rider_index < _rider_seg_hints.size():
+		_rider_seg_hints[rider_index] = seg
+	var current_tangent := _smoothed_tangent_at(progress, seg)
+	var future_dist := minf(progress + 22.0, _track_length)
+	var future_seg := _segment_for_distance_hinted(future_dist, seg + 20)
+	var future_tangent := _smoothed_tangent_at(future_dist, future_seg)
 	var current_flat := Vector3(current_tangent.x, 0.0, current_tangent.z).normalized()
 	var future_flat := Vector3(future_tangent.x, 0.0, future_tangent.z).normalized()
 	var signed_turn := current_flat.cross(future_flat).dot(Vector3.UP)
@@ -2939,8 +2960,10 @@ func _update_rider(index: int, delta: float) -> void:
 		return
 	root.visible = true
 	var progress := clampf(float(state[&"progress"]), 0.0, _track_length)
-	var position := _track_position_for_distance(progress)
-	var tangent := _smoothed_tangent_for_distance(progress)
+	var seg := _segment_for_distance_hinted(progress, _rider_seg_hints[index])
+	_rider_seg_hints[index] = seg
+	var position := _track_position_at_seg(progress, seg)
+	var tangent := _smoothed_tangent_at(progress, seg)
 	var flat_tangent := Vector3(tangent.x, 0.0, tangent.z).normalized()
 	if flat_tangent.length_squared() < 0.1:
 		flat_tangent = Vector3.FORWARD
@@ -2976,7 +2999,8 @@ func _update_rider(index: int, delta: float) -> void:
 			+ Vector3.UP * float(state[&"surface_vertical_speed"])
 		).normalized()
 	position.y += 0.02 + sin(progress * 0.18 + float(state[&"phase"])) * 0.015
-	var future_tangent := _smoothed_tangent_for_distance(minf(progress + 8.0, _track_length))
+	var future_dist := minf(progress + 8.0, _track_length)
+	var future_tangent := _smoothed_tangent_at(future_dist, _segment_for_distance_hinted(future_dist, seg + 7))
 	var signed_turn := tangent.cross(future_tangent).dot(Vector3.UP)
 	var corner_lean := clampf(-signed_turn * 1.9, -0.46, 0.46)
 	corner_lean *= smoothstep(0.45, 2.8, _race_elapsed) if _active else 0.0
@@ -3231,12 +3255,84 @@ func _update_holeshot() -> void:
 	holeshot_decided.emit(_holeshot_rider_id)
 
 
-func _track_position_for_distance(distance: float) -> Vector3:
-	var segment_index := _segment_for_distance(clampf(distance, 0.0, _track_length))
+func _invalidate_rider_pose_caches() -> void:
+	var count := maxi(_riders.size(), RIDER_COUNT)
+	_rider_seg_hints.resize(count)
+	_rider_seg_hints.fill(0)
+	_cached_pose_progress.resize(count)
+	_cached_pose_progress.fill(-1.0e20)
+	_cached_pose_lane.resize(count)
+	_cached_pose_lane.fill(-1.0e20)
+	_cached_pose_pos.resize(count)
+	_cached_pose_fwd.resize(count)
+
+
+func _ensure_cached_rider_pose(index: int, state: Dictionary) -> void:
+	if index >= _cached_pose_progress.size():
+		_invalidate_rider_pose_caches()
+	var progress := clampf(float(state.get(&"progress", 0.0)), 0.0, _track_length)
+	var lane := float(state.get(&"lane", 0.0))
+	if _cached_pose_progress[index] == progress and _cached_pose_lane[index] == lane:
+		return
+	_cached_pose_progress[index] = progress
+	_cached_pose_lane[index] = lane
+	if _track_points.size() < 2:
+		_cached_pose_pos[index] = Vector3.ZERO
+		_cached_pose_fwd[index] = Vector3.FORWARD
+		return
+	var seg := _segment_for_distance_hinted(progress, _rider_seg_hints[index])
+	_rider_seg_hints[index] = seg
+	var position := _track_position_at_seg(progress, seg)
+	var forward := _smoothed_tangent_at(progress, seg).normalized()
+	if forward.length_squared() < 0.1:
+		forward = Vector3.FORWARD
+	var flat_forward := Vector3(forward.x, 0.0, forward.z).normalized()
+	if flat_forward.length_squared() < 0.1:
+		flat_forward = Vector3.FORWARD
+	position += flat_forward.cross(Vector3.UP).normalized() * lane
+	_cached_pose_pos[index] = position
+	_cached_pose_fwd[index] = forward
+
+
+func _track_position_at_seg(distance: float, segment_index: int) -> Vector3:
 	var start_distance := _distances[segment_index]
 	var end_distance := _distances[segment_index + 1]
 	var weight := inverse_lerp(start_distance, end_distance, distance)
 	return _track_points[segment_index].lerp(_track_points[segment_index + 1], weight)
+
+
+func _smoothed_tangent_at(distance: float, hint: int) -> Vector3:
+	var before_distance := maxf(distance - TANGENT_SAMPLE_METERS, 0.0)
+	var after_distance := minf(distance + TANGENT_SAMPLE_METERS, _track_length)
+	var before_seg := _segment_for_distance_hinted(before_distance, hint - 2)
+	var after_seg := _segment_for_distance_hinted(after_distance, hint + 2)
+	var tangent := _track_position_at_seg(after_distance, after_seg) - _track_position_at_seg(before_distance, before_seg)
+	if tangent.length_squared() <= 0.01:
+		return (_track_points[1] - _track_points[0]).normalized()
+	return tangent.normalized()
+
+
+func _segment_for_distance_hinted(distance: float, hint: int) -> int:
+	var max_seg := maxi(_distances.size() - 2, 0)
+	if max_seg == 0:
+		return 0
+	var s := clampi(hint, 0, max_seg)
+	var steps := 0
+	while s < max_seg and _distances[s + 1] < distance and steps < 10:
+		s += 1
+		steps += 1
+	while s > 0 and _distances[s] >= distance and steps < 10:
+		s -= 1
+		steps += 1
+	if (s == 0 or _distances[s] < distance) and (s == max_seg or _distances[s + 1] >= distance):
+		return s
+	return _segment_for_distance(distance)
+
+
+func _track_position_for_distance(distance: float) -> Vector3:
+	var clamped := clampf(distance, 0.0, _track_length)
+	var segment_index := _segment_for_distance(clamped)
+	return _track_position_at_seg(clamped, segment_index)
 
 
 func _smoothed_tangent_for_distance(distance: float) -> Vector3:
@@ -3274,13 +3370,20 @@ func _is_authoritative_track_surface(collider: Variant) -> bool:
 	if not collider is Node:
 		return false
 	var node := collider as Node
-	while node != null:
-		if bool(node.get_meta(&"authoritative_track_surface", false)):
-			return StringName(node.get_meta(&"authoritative_track_id", &"")) == _track_id
-		if node == _authoritative_surface_root:
+	var collider_id := node.get_instance_id()
+	if _authoritative_collider_cache.has(collider_id):
+		return bool(_authoritative_collider_cache[collider_id])
+	var current := node
+	var result := false
+	while current != null:
+		if bool(current.get_meta(&"authoritative_track_surface", false)):
+			result = StringName(current.get_meta(&"authoritative_track_id", &"")) == _track_id
 			break
-		node = node.get_parent()
-	return false
+		if current == _authoritative_surface_root:
+			break
+		current = current.get_parent()
+	_authoritative_collider_cache[collider_id] = result
+	return result
 
 
 func _follow_ride_surface(state: Dictionary, support_y: float, delta: float, rider_index: int = 0) -> void:
@@ -3578,6 +3681,7 @@ func _ensure_riders() -> void:
 	if not _riders.is_empty():
 		return
 	_build_riders()
+	_invalidate_rider_pose_caches()
 
 
 func _build_riders() -> void:

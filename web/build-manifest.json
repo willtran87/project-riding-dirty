@@ -11,9 +11,9 @@
       "sha256": "5b476a9c9ce642c0ee4256436d1bc31d9c38f868aca0f9a8e2a57c18d2dec2a3"
     },
     "pck": {
-      "bytes": 5552496,
-      "file": "index.53d69952abbb.pck",
-      "sha256": "53d69952abbba37cd735da15c6ce0f72f6e05a8403ed46f75d732b12805509e5"
+      "bytes": 7310748,
+      "file": "index.79ed9c9998ee.pck",
+      "sha256": "79ed9c9998ee3e3170271a1f928c638b70bb2b0c866978b83de49993d9b8016b"
     },
     "wasm": {
       "bytes": 38814086,

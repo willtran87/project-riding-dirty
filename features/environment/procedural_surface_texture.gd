@@ -101,9 +101,13 @@ static func _build_surface_set(
 				1.0
 			)
 
-	var albedo_image := Image.create(TEXTURE_SIZE, TEXTURE_SIZE, false, Image.FORMAT_RGBA8)
-	var normal_image := Image.create(TEXTURE_SIZE, TEXTURE_SIZE, false, Image.FORMAT_RGBA8)
-	var roughness_image := Image.create(TEXTURE_SIZE, TEXTURE_SIZE, false, Image.FORMAT_RGBA8)
+	var pixel_bytes := TEXTURE_SIZE * TEXTURE_SIZE * 4
+	var albedo_bytes := PackedByteArray()
+	albedo_bytes.resize(pixel_bytes)
+	var normal_bytes := PackedByteArray()
+	normal_bytes.resize(pixel_bytes)
+	var roughness_bytes := PackedByteArray()
+	roughness_bytes.resize(pixel_bytes)
 	for y: int in TEXTURE_SIZE:
 		var previous_y := wrapi(y - 1, 0, TEXTURE_SIZE)
 		var next_y := wrapi(y + 1, 0, TEXTURE_SIZE)
@@ -111,21 +115,37 @@ static func _build_surface_set(
 			var previous_x := wrapi(x - 1, 0, TEXTURE_SIZE)
 			var next_x := wrapi(x + 1, 0, TEXTURE_SIZE)
 			var index := y * TEXTURE_SIZE + x
+			var byte_offset := index * 4
 			var color := _sample_palette(colors, color_weights[index])
-			albedo_image.set_pixel(x, y, color)
+			albedo_bytes[byte_offset] = int(clampf(color.r * 255.0, 0.0, 255.0))
+			albedo_bytes[byte_offset + 1] = int(clampf(color.g * 255.0, 0.0, 255.0))
+			albedo_bytes[byte_offset + 2] = int(clampf(color.b * 255.0, 0.0, 255.0))
+			albedo_bytes[byte_offset + 3] = int(clampf(color.a * 255.0, 0.0, 255.0))
 			var left := height_field[y * TEXTURE_SIZE + previous_x]
 			var right := height_field[y * TEXTURE_SIZE + next_x]
 			var up := height_field[previous_y * TEXTURE_SIZE + x]
 			var down := height_field[next_y * TEXTURE_SIZE + x]
 			var surface_normal := Vector3((left - right) * 2.4, (up - down) * 2.4, 1.0).normalized()
-			normal_image.set_pixel(x, y, Color(
+			var normal_color := Color(
 				surface_normal.x * 0.5 + 0.5,
 				surface_normal.y * 0.5 + 0.5,
 				surface_normal.z * 0.5 + 0.5,
 				1.0
-			))
+			)
+			normal_bytes[byte_offset] = int(clampf(normal_color.r * 255.0, 0.0, 255.0))
+			normal_bytes[byte_offset + 1] = int(clampf(normal_color.g * 255.0, 0.0, 255.0))
+			normal_bytes[byte_offset + 2] = int(clampf(normal_color.b * 255.0, 0.0, 255.0))
+			normal_bytes[byte_offset + 3] = 255
 			var roughness_value := roughness_weights[index]
-			roughness_image.set_pixel(x, y, Color(roughness_value, roughness_value, roughness_value, 1.0))
+			var roughness_byte := int(clampf(Color(roughness_value, roughness_value, roughness_value, 1.0).r * 255.0, 0.0, 255.0))
+			roughness_bytes[byte_offset] = roughness_byte
+			roughness_bytes[byte_offset + 1] = roughness_byte
+			roughness_bytes[byte_offset + 2] = roughness_byte
+			roughness_bytes[byte_offset + 3] = 255
+
+	var albedo_image := Image.create_from_data(TEXTURE_SIZE, TEXTURE_SIZE, false, Image.FORMAT_RGBA8, albedo_bytes)
+	var normal_image := Image.create_from_data(TEXTURE_SIZE, TEXTURE_SIZE, false, Image.FORMAT_RGBA8, normal_bytes)
+	var roughness_image := Image.create_from_data(TEXTURE_SIZE, TEXTURE_SIZE, false, Image.FORMAT_RGBA8, roughness_bytes)
 
 	# Mip generation is done once per cache entry and avoids sparkling detail in
 	# the long chase-camera views. ImageTexture keeps this deterministic on native
