@@ -150,7 +150,7 @@ export class Session {
     const c = this.input.controls(dt, me.bike.grounded);
     while (this.acc >= STEP) {
       race.step(c);
-      c.flow = c.tech = false;
+      c.flow = c.tech = c.kick = false;
       c.shift = 0;
       this.acc -= STEP;
       this.recAcc += STEP;
@@ -210,6 +210,7 @@ export class Session {
         case 'tech': a.preload(0.5); h.tech(e.kind); break;
         case 'shift': a.shift(); break;
         case 'splash': a.splash(sat(e.speed / 12)); break;
+        case 'kick': a.swing(); break;
       }
     }
     race.bikeEvents.length = 0;
@@ -227,6 +228,20 @@ export class Session {
         case 'pass': a.pass(e.up); break;
         case 'pickup': a.score(e.n, true); this.crates.forEach((c, i) => (c.visible = !race.crates[i].got)); break;
         case 'contact': a.thud(sat(e.speed / 8)); rig.shake(0.22); this.input.rumble(0.5, 0.5, 80); break;
+        case 'kick': {
+          const p = this.shown[race.entrants.indexOf(e.to)], q = this.shown[race.entrants.indexOf(e.by)], me_ = e.by === me || e.to === me;
+          const near = me_ ? 1 : 1 - sat(Math.hypot(p[P.X] - this.shown[0][P.X], p[P.Z] - this.shown[0][P.Z]) / 28);
+          if (near <= 0) break;
+          a.kick(near * (me_ ? 1 : 0.5), e.down);
+          // dust off their gear where the boot lands
+          V1.set(lerp(p[P.X], q[P.X], 0.35), p[P.Y] + 0.32, lerp(p[P.Z], q[P.Z], 0.35));
+          this.stage.fx.burst(V1, e.down ? 0.4 : 0.22, this.tintFor(p, this.tint), 0.75);
+          if (!me_) break;
+          if (e.down) a.excite(0.4);
+          rig.shake(e.to === me ? 0.55 : 0.22);
+          this.input.rumble(e.to === me ? 0.9 : 0.5, 0.4, e.to === me ? 180 : 90);
+          break;
+        }
         case 'finish': {
           const won = race.opt.event.medalBy === 'place' ? e.place === 1 : race.medal() > 0;
           if (me.best !== null && me.laps[me.laps.length - 1] === me.best) this.keepLap(me.best);

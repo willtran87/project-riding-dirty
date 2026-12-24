@@ -16,6 +16,7 @@ export interface Outcome {
   rep: number;
   notes: string[];
   crashes: number;
+  knockoffs: number;
   perfects: number;
   style: number;
   topSpeed: number;
@@ -92,7 +93,7 @@ export function settle(p: Profile, race: Race): Outcome {
   const opened = wasLocked.filter((e) => e.id !== ev.id && !lockReason(p, e));
   if (opened.length) notes.push(`Unlocked: ${opened.map((e) => e.name).join(', ')}`);
   void repBefore;
-  return { medal, place: mine.place, of: rows.length, result, newBest: better, prevBest: old?.best ?? null, rows, lines, cash, rep, notes, crashes: race.crashes, perfects: race.perfects, style: race.style.score, topSpeed: race.topSpeed, bestLap: race.player.best, failed };
+  return { medal, place: mine.place, of: rows.length, result, newBest: better, prevBest: old?.best ?? null, rows, lines, cash, rep, notes, crashes: race.crashes, knockoffs: race.knockoffs, perfects: race.perfects, style: race.style.score, topSpeed: race.topSpeed, bestLap: race.player.best, failed };
 }
 
 export const TOUR_ROUNDS = ['QUARRY_TRAIL', 'MESA_MAIN', 'PINE_RIDGE', 'PINE_STORM', 'MESA_SIX'];

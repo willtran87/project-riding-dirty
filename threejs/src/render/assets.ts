@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { GLOBALS } from './chunks';
+import { layerOf, loadSurfaces } from './surface';
+import { fetchModel, restoreScene } from './unpack';
 
 /** Palette slots shared by the bike and rider shader. Order matters. */
 export const SLOTS = [
@@ -18,7 +21,7 @@ export interface RiderAsset {
   bones: { name: string; world: THREE.Matrix4; inverse: THREE.Matrix4 }[];
 }
 export interface PropAsset {
-  /** Everything that uses baked vertex colour. */
+  /** Everything that uses baked vertex colour. May hold a light version as well (see joinLod). */
   solid: THREE.BufferGeometry | null;
   /** Printed vinyl with UVs (banners, boards, vans). */
   vinyl: THREE.BufferGeometry | null;
@@ -29,33 +32,43 @@ export interface PropAsset {
 
 const attr = (g: THREE.BufferGeometry, name: string) => g.getAttribute(name) as THREE.BufferAttribute | undefined;
 
+/** Attribute values as plain numbers, whatever they are stored as. */
+function plain(a: THREE.BufferAttribute): ArrayLike<number> {
+  if (!a.normalized) return a.array;
+  const k = { 1: a.array instanceof Uint8Array ? 255 : 127, 2: a.array instanceof Uint16Array ? 65535 : 32767 }[a.array.BYTES_PER_ELEMENT] ?? 1, out = new Float32Array(a.array.length);
+  for (let i = 0; i < out.length; i++) out[i] = a.array[i] / k;
+  return out;
+}
+
 /** Join a node's per-material primitives into one geometry with float colour + material channels. */
-function mergePrims(prims: { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }[], channel: (m: THREE.MeshStandardMaterial) => { rgb: [number, number, number]; a: number; b: number }) {
+function mergePrims(prims: { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }[], channel: (m: THREE.MeshStandardMaterial) => { rgb: [number, number, number]; a: number; b: number; layer?: number }) {
   let nv = 0, ni = 0;
   for (const p of prims) {
     nv += attr(p.geo, 'position')!.count;
     ni += p.geo.index ? p.geo.index.count : attr(p.geo, 'position')!.count;
   }
   const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), col = new Float32Array(nv * 3), aux = new Float32Array(nv * 2);
+  const surf = channel(prims[0].mat).layer === undefined ? null : new Float32Array(nv * 2);
   const skinned = !!attr(prims[0].geo, 'skinIndex');
   const si = skinned ? new Uint8Array(nv * 4) : null, sw = skinned ? new Float32Array(nv * 4) : null;
   const idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
   let v = 0, k = 0;
   for (const { geo, mat } of prims) {
-    const P = attr(geo, 'position')!, N = attr(geo, 'normal')!, U = attr(geo, 'uv'), C = attr(geo, 'color'), n = P.count;
+    const P = attr(geo, 'position')!, U = attr(geo, 'uv'), C = attr(geo, 'color'), n = P.count;
     const ch = channel(mat);
-    for (let i = 0; i < n; i++) {
-      const o = v + i;
-      pos[o * 3] = P.getX(i); pos[o * 3 + 1] = P.getY(i); pos[o * 3 + 2] = P.getZ(i);
-      nor[o * 3] = N.getX(i); nor[o * 3 + 1] = N.getY(i); nor[o * 3 + 2] = N.getZ(i);
-      if (U) { uv[o * 2] = U.getX(i); uv[o * 2 + 1] = U.getY(i); }
-      const ao = C ? C.getX(i) : 1;
-      col[o * 3] = ch.rgb[0] * ao; col[o * 3 + 1] = ch.rgb[1] * ao; col[o * 3 + 2] = ch.rgb[2] * ao;
+    pos.set(plain(P), v * 3);
+    nor.set(plain(attr(geo, 'normal')!), v * 3);
+    if (U) uv.set(plain(U), v * 2);
+    const shade = C ? plain(C) : null, cs = C?.itemSize ?? 1, [r, g, b] = ch.rgb;
+    for (let i = 0, o = v; i < n; i++, o++) {
+      const ao = shade ? shade[i * cs] : 1;
+      col[o * 3] = r * ao; col[o * 3 + 1] = g * ao; col[o * 3 + 2] = b * ao;
       aux[o * 2] = ch.a; aux[o * 2 + 1] = ch.b;
-      if (si && sw) {
-        const J = attr(geo, 'skinIndex')!, W = attr(geo, 'skinWeight')!;
-        for (let q = 0; q < 4; q++) { si[o * 4 + q] = J.getComponent(i, q); sw[o * 4 + q] = W.getComponent(i, q); }
-      }
+      if (surf) { surf[o * 2] = ch.layer!; surf[o * 2 + 1] = ao; }
+    }
+    if (si && sw) {
+      si.set(attr(geo, 'skinIndex')!.array, v * 4);
+      sw.set(plain(attr(geo, 'skinWeight')!), v * 4);
     }
     if (geo.index) for (let i = 0; i < geo.index.count; i++) idx[k++] = geo.index.getX(i) + v;
     else for (let i = 0; i < n; i++) idx[k++] = i + v;
@@ -67,6 +80,7 @@ function mergePrims(prims: { geo: THREE.BufferGeometry; mat: THREE.MeshStandardM
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('aAux', new THREE.BufferAttribute(aux, 2));
+  if (surf) g.setAttribute('aSurf', new THREE.BufferAttribute(surf, 2));
   if (si && sw) {
     g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
     g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
@@ -110,8 +124,10 @@ function collect(root: THREE.Object3D) {
 const slotChannel = (m: THREE.MeshStandardMaterial) => ({ rgb: [1, 1, 1] as [number, number, number], a: Math.max(0, SLOTS.indexOf(m.name as Slot)), b: 0 });
 const propChannel = (m: THREE.MeshStandardMaterial) => {
   const c = m.color;
-  const lamp = m.name === 'p_lamp';
-  return { rgb: [c.r, c.g, c.b] as [number, number, number], a: lamp ? -1 : m.name === 'p_shirt' ? 2 + m.roughness : m.roughness, b: m.metalness };
+  // roughness, plus 2 for each kind of part that is coloured per instance (see solidMaterial)
+  const own = ['', 'p_shirt', 'p_skin', 'p_pants', 'p_hair'].indexOf(m.name.split('|')[0]);
+  const rgb: [number, number, number] = own > 1 ? [1, 1, 1] : [c.r, c.g, c.b];
+  return { rgb, a: m.name.startsWith('p_lamp') ? -1 : Math.max(0, own) * 2 + Math.min(0.98, m.roughness), b: m.metalness, layer: layerOf(m.name) };
 };
 
 /** Panels are printed on both sides: make the back read forwards too. */
@@ -136,19 +152,28 @@ export class Assets {
     const manager = new THREE.LoadingManager();
     const gl = new GLTFLoader(manager);
     const base = import.meta.env.BASE_URL + 'models/';
-    const files = ['bike', 'bike_lod', 'rider', 'rider_lod', 'nature', 'props'] as const;
+    const files = ['bike', 'bike_lod', 'rider', 'rider_lod', 'nature', 'props', 'buildings', 'machines', 'people'] as const;
     let done = 0;
-    const tick = <T>(v: T) => (progress(++done / (files.length + 1)), v);
-    const [bike, bikeLod, rider, riderLod, nature, props, foliage] = await Promise.all([
-      ...files.map((f) => gl.loadAsync(`${base}${f}.glb`).then(tick)),
-      new THREE.TextureLoader(manager).loadAsync(import.meta.env.BASE_URL + 'textures/foliage.png').then(tick),
-    ] as [Promise<any>, Promise<any>, Promise<any>, Promise<any>, Promise<any>, Promise<any>, Promise<THREE.Texture>]);
+    const tick = <T>(v: T) => (progress(++done / (files.length + 2)), v);
+    const [bike, bikeLod, rider, riderLod, nature, props, buildings, machines, people, foliage, surfaces] = await Promise.all([
+      ...files.map((f) => fetchModel(`${base}${f}.bin`).then((b) => gl.parseAsync(b, '')).then((g) => (restoreScene(g.scene, THREE.BufferAttribute), tick(g)))),
+      new THREE.TextureLoader(manager).loadAsync(import.meta.env.BASE_URL + 'textures/foliage.webp').then(tick),
+      loadSurfaces(import.meta.env.BASE_URL + 'textures/surface.webp').then(tick),
+    ] as [...Promise<any>[], Promise<THREE.Texture>, Promise<THREE.DataArrayTexture>]);
+    GLOBALS.uSurf.value = surfaces;
     this.bike = this.parts(bike.scene);
     const lite = this.parts(bikeLod.scene);
     for (const n of Object.keys(this.bike)) this.bike[n].geo = joinLod(this.bike[n].geo, (lite[n] ?? this.bike[n]).geo);
     this.rider = this.skin(rider.scene);
     this.rider.geo = joinLod(this.rider.geo, this.skin(riderLod.scene).geo);
-    for (const o of [...props.scene.children]) this.prop(o);
+    for (const kit of [props, buildings, machines, people]) for (const o of [...kit.scene.children]) this.prop(o);
+    for (const n of Object.keys(this.props)) {
+      const low = this.props[n + '_lod'];
+      if (!low) continue;
+      const p = this.props[n];
+      if (low.solid && p.solid) p.solid = joinLod(p.solid, low.solid);
+      delete this.props[n + '_lod'];
+    }
     for (const o of [...nature.scene.children]) {
       const prims = collect(o);
       const leaf = prims.filter((p) => p.mat.name === 'foliage'), solid = prims.filter((p) => p.mat.name !== 'foliage');
@@ -188,13 +213,9 @@ export class Assets {
 
   private prop(o: THREE.Object3D) {
     const prims = collect(o);
-    const vinyl = prims.filter((p) => p.mat.name === 'p_vinyl'), solid = prims.filter((p) => p.mat.name !== 'p_vinyl');
-    const box = new THREE.Box3().setFromObject(o);
-    this.props[o.name] = {
-      solid: solid.length ? mergePrims(solid, propChannel) : null,
-      vinyl: vinyl.length ? unmirror(mergePrims(vinyl, propChannel)) : null,
-      shirt: prims.some((p) => p.mat.name === 'p_shirt'),
-      size: box.getSize(new THREE.Vector3()),
-    };
+    const vinyl = prims.filter((p) => p.mat.name.startsWith('p_vinyl')), solid = prims.filter((p) => !p.mat.name.startsWith('p_vinyl'));
+    const s = solid.length ? mergePrims(solid, propChannel) : null, v = vinyl.length ? unmirror(mergePrims(vinyl, propChannel)) : null, box = new THREE.Box3();
+    for (const g of [s, v]) if (g) box.union(g.boundingBox ?? (g.computeBoundingBox(), g.boundingBox!));
+    this.props[o.name] = { solid: s, vinyl: v, shirt: prims.some((p) => p.mat.name.startsWith('p_shirt')), size: box.getSize(new THREE.Vector3()) };
   }
 }

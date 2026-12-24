@@ -254,6 +254,20 @@ export class GameAudio {
     this.tone('sine', 160, 60, 0.12, 0.3 * v);
     this.burst('bandpass', 1300, 500, 0.1, 0.35 * v, 0, 0.001, 1.6);
   }
+  /** A leg swung hard. */
+  swing(v = 1) {
+    if (this.ok) this.burst('bandpass', 500, 1500, 0.13, 0.2 * v, 0, 0.05, 1.2);
+  }
+  /** Boot on plastic and padding. */
+  kick(v: number, down: boolean) {
+    if (!this.ok) return;
+    this.tone('sine', 210, 48, 0.16, 0.55 * v);
+    this.burst('bandpass', 2100, 700, 0.07, 0.6 * v, 0, 0.001, 1.3);
+    this.burst('lowpass', 900, 200, 0.16, 0.4 * v, 0.01, 0.002);
+    if (!down) return;
+    this.tone('sine', 120, 34, 0.35, 0.5 * v, 0.05);
+    for (let i = 0; i < 4; i++) this.burst('bandpass', 800 + Math.random() * 2200, 500, 0.1, 0.22 * v * (1 - i / 5), 0.14 + i * 0.1, 0.002, 2);
+  }
   splash(v: number) {
     if (!this.ok) return;
     this.burst('bandpass', 1700, 520, 0.55, 0.5 * v, 0, 0.015);

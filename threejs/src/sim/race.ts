@@ -5,7 +5,7 @@ import type { WeatherId } from '../render/sky';
 import type { Colliders } from '../world/colliders';
 import type { Course } from '../world/course';
 import type { Terrain } from '../world/terrain';
-import { Bike, FLOW_COST, idle, STOCK, type BikeEvent, type BikeSpec, type Controls } from './bike';
+import { Bike, FLOW_COST, idle, KICK, STOCK, type BikeEvent, type BikeSpec, type Controls } from './bike';
 import { Driver } from './driver';
 import { capture, POSE_N, type Pose } from './pose';
 import { Style, type Scored } from './style';
@@ -36,6 +36,9 @@ export interface Entrant {
   draft: number;
   think: number;
   spec: BikeSpec;
+  /** Who kicked them last, and how much longer they will hold it against them. */
+  foe: Entrant | null;
+  grudge: number;
 }
 
 export type Tone = 'info' | 'good' | 'bad' | 'flag';
@@ -49,6 +52,7 @@ export type RaceEvent =
   | { type: 'finish'; place: number }
   | { type: 'pickup'; n: number; of: number }
   | { type: 'contact'; speed: number }
+  | { type: 'kick'; by: Entrant; to: Entrant; down: boolean }
   | { type: 'over' };
 
 export interface RaceOptions {
@@ -79,6 +83,9 @@ export interface Classified {
 
 const WET: Partial<Record<WeatherId, number>> = { RAIN: 0.75, STORM: 1, MIST: 0.15 };
 const PACE = [0.755, 0.84, 0.925];
+/** How keen rivals are to kick the player at each level, and how often they do it while the player is off balance. */
+const MEAN = [0.5, 1.5, 2.2];
+const CHEAP = [0.1, 0.35, 0.8];
 
 /** One running event. No rendering, no DOM: the page and the tests drive it the same way. */
 export class Race {
@@ -112,6 +119,10 @@ export class Race {
   private bestPlace = 1;
   private waited = 0;
   contacts = 0;
+  /** Kicks landed by the player, riders they put down, and times they were kicked off themselves. */
+  kicks = 0;
+  knockoffs = 0;
+  floored = 0;
   counter = 0;
   goalDone = false;
   overAt = Infinity;
@@ -119,6 +130,8 @@ export class Race {
   readonly crates: { x: number; y: number; z: number; got: boolean }[] = [];
   readonly solo: boolean;
   private readonly r: Rng;
+  /** Kept apart so that kicking never changes the rest of the draw. */
+  private readonly rk: Rng;
   private lastPlace = 0;
   private placeHold = 0;
   private wrongT = 0;
@@ -130,6 +143,7 @@ export class Race {
   constructor(readonly opt: RaceOptions, readonly course: Course, readonly terrain: Terrain, readonly colliders: Colliders | null) {
     const ev = opt.event, c = course;
     this.r = rng(opt.seed);
+    this.rk = rng((opt.seed ^ 0x6b1c5) >>> 0);
     this.dir = ev.reverse ? -1 : 1;
     this.totalLaps = c.closed ? ev.laps : 1;
     const L = ev.lesson;
@@ -157,7 +171,7 @@ export class Race {
       driver.lane = d - c.sample(c.line, s0);
       driver.laneTarget = driver.lane;
       const e: Entrant = {
-        id, name, number, rider, bike, driver, profile: c.speedProfile(pace), prog: -1.35, lastS: bike.proj.s, lap: 1, lapStart: 0, laps: [], best: null, place: 1, finish: null, out: 0, drive: 1, driveT: 0, draft: 0, think: this.r.next(), spec,
+        id, name, number, rider, bike, driver, profile: c.speedProfile(pace), prog: -1.35, lastS: bike.proj.s, lap: 1, lapStart: 0, laps: [], best: null, place: 1, finish: null, out: 0, drive: 1, driveT: 0, draft: 0, think: this.r.next(), spec, foe: null, grudge: 0,
       };
       this.entrants.push(e);
       const a = capture(bike, new Float32Array(POSE_N));
@@ -264,14 +278,16 @@ export class Race {
         if (e.finish !== null || e.out || (e === P && done)) e.driver.push = approach(e.driver.push, -11, 4 * dt);
         c = e.driver.update(dt, e.profile);
         if (e === P) {
-          c.flow = c.tech = false;
+          c.flow = c.tech = c.kick = false;
           if (this.opt.autopilot && e.bike.flow > 60 && e.bike.grounded && Math.abs(e.bike.steer) < 0.2) c.flow = true;
         } else if (e.finish === null) this.think(e, dt);
       }
+      if (c.kick && this.state === 'RUN') this.boot(e, c.steer);
       e.bike.step(dt, c);
       this.collect(e, dt);
     }
     this.contacts_();
+    this.kicks_();
     if (this.state !== 'GATE') {
       this.progress(dt);
       this.rank();
@@ -331,7 +347,92 @@ export class Race {
       const side = block.bike.proj.d > 0 ? -1 : 1;
       target = block.bike.proj.d - this.course.sample(this.course.line, block.bike.proj.s) + side * (2.1 + (e.rider?.skill.aggression ?? 0.5) * 0.3);
     }
+    e.grudge = Math.max(0, e.grudge - 0.2);
+    const foe = e.grudge > 0 ? e.foe : null;
+    if (foe && !foe.out && foe.finish === null && !foe.bike.crashed && Math.abs(this.ahead(e, foe)) < 6) {
+      // ride alongside whoever has it coming
+      const f = foe.bike.proj;
+      target = f.d - this.course.sample(this.course.line, f.s) + (e.bike.proj.d >= f.d ? 1.15 : -1.15);
+    }
+    this.brawl(e);
     d.laneTarget = clamp(target, -this.course.hw * 0.85, this.course.hw * 0.85);
+  }
+  /** Rivals lash out at whoever is alongside, more so with a temper or a score to settle. */
+  private brawl(e: Entrant) {
+    if (this.time < 5 || this.opt.event.format === 'LESSON') return;
+    const a = e.rider!.skill.aggression, P = this.player, lvl = this.opt.level;
+    for (const o of this.entrants) {
+      const side = this.beside(e, o);
+      if (!side || o.finish !== null) continue;
+      let p = e.grudge > 0 && e.foe === o ? 0.2 + 0.4 * a : 0.12 * a * a * a;
+      if (o === P) p *= MEAN[lvl] * (o.bike.unsteady ? CHEAP[lvl] : 1);
+      if (this.rk.next() < p) {
+        e.bike.startKick(side);
+        return;
+      }
+    }
+  }
+  /** Which side of a rider another one is on, + right, or 0 if a boot would not reach. */
+  private beside(e: Entrant, o: Entrant, grow = 0): 1 | -1 | 0 {
+    const a = e.bike, b = o.bike;
+    if (o === e || o.out || a.crashed || b.crashed || b.safe || Math.abs(b.y - a.y) > 1) return 0;
+    const dx = b.x - a.x, dz = b.z - a.z, c = Math.cos(a.yaw), s = Math.sin(a.yaw), right = dx * c - dz * s;
+    if (Math.abs(-dx * s - dz * c) > 1.25 + grow || Math.abs(right) > 1.65 + grow) return 0;
+    return right >= 0 ? 1 : -1;
+  }
+  /** Is there anyone the player could kick right now? */
+  get target(): Entrant | null {
+    return this.state === 'RUN' && this.player.finish === null ? this.nearest(this.player, 0) : null;
+  }
+  private nearest(e: Entrant, grow: number, side = 0): Entrant | null {
+    let best: Entrant | null = null, bd = 9;
+    for (const o of this.entrants) {
+      const s = this.beside(e, o, grow);
+      if (!s || (side && s !== side)) continue;
+      const d = Math.hypot(o.bike.x - e.bike.x, o.bike.z - e.bike.z);
+      if (d < bd) {
+        best = o;
+        bd = d;
+      }
+    }
+    return best;
+  }
+  /** The player's kick goes to the closest rider, or into thin air on the side they are steering. */
+  private boot(e: Entrant, steer: number) {
+    const o = this.nearest(e, 0.7);
+    e.bike.startKick((o && this.beside(e, o, 0.7)) || (steer < 0 ? -1 : steer > 0 ? 1 : e.bike.kickSide));
+  }
+  /** Boots that are out this instant, and what they do to whoever is there. */
+  private kicks_() {
+    for (const e of this.entrants) {
+      const a = e.bike;
+      if (!a.kickLive || a.kickT < KICK.HIT) continue;
+      if (a.kickT > KICK.LATE) a.kickLive = false;
+      const o = this.nearest(e, 0, a.kickSide);
+      if (!o) continue;
+      a.kickLive = false;
+      const b = o.bike, me = e === this.player, d = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      // straight out from the kicker's side, bent a little toward the target; swerving into it hits harder
+      let nx = Math.cos(a.yaw) * a.kickSide + ((b.x - a.x) / d) * 0.6, nz = -Math.sin(a.yaw) * a.kickSide + ((b.z - a.z) / d) * 0.6;
+      const n = Math.hypot(nx, nz) || 1;
+      nx /= n;
+      nz /= n;
+      const power = 1 + clamp(((a.vx - b.vx) * nx + (a.vz - b.vz) * nz) / 7, 0, 0.5), tough = o.rider ? 0.72 + o.rider.skill.aggression * 0.42 : 0.9 + 0.12 * b.spec.stability;
+      a.vx -= nx * 0.9;
+      a.vz -= nz * 0.9;
+      const down = b.takeKick(nx, nz, power, tough, `${e.name.split(' ')[1] ?? e.name} kicked you off`);
+      o.foe = e;
+      o.grudge = down ? 22 : 12;
+      this.events.push({ type: 'kick', by: e, to: o, down });
+      if (me) {
+        this.kicks++;
+        a.addFlow(down ? 18 : 4);
+        if (down) {
+          this.knockoffs++;
+          this.events.push({ type: 'style', scored: this.style.bonus(`${o.name.split(' ')[1]} is off`, 300), grade: 'perfect' });
+        }
+      } else if (o === this.player && down) this.floored++;
+    }
   }
   private ahead(a: Entrant, b: Entrant) {
     let d = (b.bike.proj.s - a.bike.proj.s) * this.dir;
@@ -387,7 +488,8 @@ export class Race {
         break;
       }
       case 'crash':
-        this.crashes++;
+        // being booted off is someone else's doing, so it does not spoil a clean run
+        if (!e.kicked) this.crashes++;
         this.style.crash();
         this.say(e.reason, 'bad', undefined, 1.6, 3);
         break;

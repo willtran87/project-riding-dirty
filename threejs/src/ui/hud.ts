@@ -8,6 +8,7 @@ import { fitMap, h, mapPath, type MapFit } from './dom';
 import { TouchPad } from './touch';
 
 const FLOW_NAME = { SURGE: 'Surge', RAIL: 'Rail', COMPOSE: 'Compose' };
+const last = (name: string) => name.split(' ')[1] ?? name;
 interface Msg {
   text: string;
   sub?: string;
@@ -46,6 +47,7 @@ export class Hud {
   private readonly launchFill = h('div.lf');
   private readonly launchText = h('span');
   private readonly launch = h('div.h-launch', h('div.lb', this.launchFill, h('div.lz', { style: `left:${(LAUNCH_BAND[0] / 1.12) * 100}%;width:${((LAUNCH_BAND[1] - LAUNCH_BAND[0]) / 1.12) * 100}%` })), this.launchText);
+  private readonly balance = h('div.h-balance', h('span', 'Balance'), h('div', h('i')));
   private readonly task = h('div.h-task');
   private readonly arrow = h('div.h-arrow', h('div'), h('span'));
   private readonly hint = h('div.h-hint');
@@ -70,7 +72,7 @@ export class Hud {
     this.map.width = this.map.height = 320;
     this.root.append(
       h('div.h-tl', this.plate, h('div.h-gaps', this.ahead, this.behind)), h('div.h-tr', this.time, this.lap, this.delta), this.map,
-      h('div.h-br', h('div.h-speed', this.gear, this.speed, this.unit), this.rpm, this.flowBox), this.board, this.trick, this.launch, this.task, this.arrow, this.hint, this.touch.root,
+      h('div.h-br', h('div.h-speed', this.gear, this.speed, this.unit), this.rpm, this.flowBox), this.board, this.trick, this.launch, this.balance, this.task, this.arrow, this.hint, this.touch.root,
     );
     parent.append(this.root, this.live);
     this.root.hidden = true;
@@ -94,6 +96,7 @@ export class Hud {
     this.trickT = 0;
     this.board.className = 'board';
     this.on(this.trick, 'in', false);
+    this.on(this.balance, 'in', false);
     const st = s.profile.settings, ev = s.race.opt.event;
     this.units = st.units;
     this.root.classList.toggle('calm', !st.motion);
@@ -136,6 +139,7 @@ export class Hud {
     const all: typeof this.hints = [
       { id: 'gate', when: () => s.race.state === 'GATE', text: () => (touch() ? ['Hold the throttle. Keep the bar in the green when the gate drops.'] : ['Hold ', k('gas'), ' and keep the bar in the green when the gate drops']) },
       { id: 'steer', when: () => s.race.time > 1.5 && s.race.time < 9, text: () => (touch() ? ['Steer with your left thumb. Ease off before a corner.'] : ['Steer with ', ...two('left', 'right'), '. Brake with ', k('brake'), ' before the corner']) },
+      { id: 'kick', when: () => s.race.time > 5 && !!s.race.target, text: () => (touch() ? ['Tap Kick to boot the rider beside you. Catch them off balance and they go down.'] : ['Press ', k('kick'), ' to kick the rider beside you. Catch them off balance and they go down']) },
       { id: 'preload', when: () => s.race.time > 9 && b().grounded && b().speed > 9, text: () => (touch() ? ['Hold Jump up a face and let go at the lip'] : ['Hold ', k('preload'), ' up the face of a jump and let go at the lip']) },
       { id: 'air', when: () => !b().grounded && b().air > 0.3, text: () => (touch() ? ['Pull back or push forward to match the landing slope'] : ['Lean with ', ...two('forward', 'back'), ' so the wheels match the landing']) },
       { id: 'flow', when: () => b().flow > 45 && b().grounded, text: () => (touch() ? ['Flow is ready. Tap Flow to surge.'] : ['Flow is ready. Press ', k('flow'), ' to surge, rail a corner or settle a jump']) },
@@ -191,6 +195,12 @@ export class Hud {
         if (s.race.opt.event.medalBy === 'lap' || e.best) this.say({ text: t, sub: e.best && e.lap > 2 ? 'Best lap' : `Lap ${e.lap - 1}`, tone: 'good', hold: 1.7, prio: 2 });
         break;
       }
+      case 'kick': {
+        const me = s.race.player;
+        if (e.down || (e.by !== me && e.to !== me)) break;
+        this.note(e.by === me ? `${last(e.to.name)} is ${e.to.bike.shaken > 0.66 ? 'barely hanging on' : e.to.bike.shaken > 0.33 ? 'shaken' : 'rocked'}` : `${last(e.by.name)} kicked you`, e.by === me ? 'clean' : 'rough');
+        break;
+      }
       case 'pass': this.on(this.plate, 'up', false); this.on(this.plate, 'down', false); void this.plate.offsetWidth; this.plate.classList.add(e.up ? 'up' : 'down'); break;
       case 'finish': {
         const ev = s.race.opt.event;
@@ -212,11 +222,16 @@ export class Hud {
     this.flowBox.classList.add('no');
   }
   tech(kind: string) {
-    this.trickT = 0.9;
-    this.set(this.trickName, { pump: 'Pump', clutch: 'Clutch pop', dab: 'Foot dab' }[kind] ?? kind);
+    this.note({ pump: 'Pump', clutch: 'Clutch pop', dab: 'Foot dab' }[kind] ?? kind, 'clean');
+  }
+  private note(text: string, tone: 'clean' | 'rough') {
+    this.trickT = 1;
+    this.set(this.trickName, text);
     this.set(this.trickPts, '');
     this.set(this.trickChain, '');
-    this.trick.className = 'h-trick clean in';
+    this.trick.className = `h-trick ${tone}`;
+    void this.trick.offsetWidth;
+    this.trick.classList.add('in');
   }
 
   // ---------------------------------------------------------------- per frame
@@ -262,6 +277,12 @@ export class Hud {
     this.set(this.flowName, b.flow >= cost ? FLOW_NAME[mode] : 'Flow');
     this.on(this.flowBox, 'ready', b.flow >= cost);
 
+    // only there while someone is trying to put you on the floor
+    const steady = 1 - b.shaken;
+    this.on(this.balance, 'in', b.shaken > 0.01 && me.finish === null);
+    if (b.shaken > 0.01) (this.balance.lastChild!.firstChild as HTMLElement).style.transform = `scaleX(${steady.toFixed(3)})`;
+    this.on(this.balance, 'low', steady < 0.4);
+
     // gate
     if (r.state === 'GATE') {
       this.launch.hidden = false;
@@ -305,7 +326,7 @@ export class Hud {
     }
     this.tickHints(s, dt);
     this.drawMap(s);
-    this.touch.update(b.grounded, r.state === 'GATE', r.opt.spec.manual);
+    this.touch.update(b.grounded, r.state === 'GATE', r.opt.spec.manual, r.solo, !!r.target);
   }
 
   private tickHints(s: Session, dt: number) {

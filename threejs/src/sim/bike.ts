@@ -29,9 +29,11 @@ export interface Controls {
   /** Edge-triggered. */
   flow: boolean;
   tech: boolean;
+  /** Boot out at whoever is alongside. Edge-triggered. */
+  kick: boolean;
   shift: number;
 }
-export const idle = (): Controls => ({ throttle: 0, brake: 0, steer: 0, lean: 0, preload: false, trick: null, flow: false, tech: false, shift: 0 });
+export const idle = (): Controls => ({ throttle: 0, brake: 0, steer: 0, lean: 0, preload: false, trick: null, flow: false, tech: false, kick: false, shift: 0 });
 
 export interface BikeSpec {
   accel: number;
@@ -51,8 +53,9 @@ export const STOCK: BikeSpec = { accel: 8.6, vmax: 27.5, grip: 1, brake: 11, sus
 export type BikeEvent =
   | { type: 'takeoff'; vy: number }
   | { type: 'land'; quality: number; grade: 'perfect' | 'clean' | 'rough'; air: number; impact: number; dist: number; flips: number; spins: number; trick: TrickId | null; whip: number; scrub: boolean }
-  | { type: 'crash'; reason: string; speed: number }
+  | { type: 'crash'; reason: string; speed: number; kicked: boolean }
   | { type: 'respawn' }
+  | { type: 'kick' }
   | { type: 'bump'; speed: number; soft: boolean; id: number }
   | { type: 'boost'; mode: FlowMode }
   | { type: 'denied' }
@@ -65,6 +68,12 @@ export type BikeEvent =
 
 export type FlowMode = 'SURGE' | 'RAIL' | 'COMPOSE';
 export const FLOW_COST: Record<FlowMode, number> = { SURGE: 35, RAIL: 24, COMPOSE: 18 };
+
+/**
+ * Kicking, in seconds: the boot lands between HIT and LATE, is back on the peg at TIME, and can go again after WAIT.
+ * A clean hit is worth KNOCK toward falling off (1). It sticks for HOLD, then fades at FADE a second.
+ */
+export const KICK = { HIT: 0.16, LATE: 0.25, TIME: 0.46, WAIT: 0.8, KNOCK: 0.38, HOLD: 3, FADE: 0.13 } as const;
 
 const GEAR_TOP = [0.27, 0.45, 0.64, 0.83, 1.06];
 
@@ -100,6 +109,14 @@ export class Bike {
   crashed = 0;
   crashTime = 0;
   wobble = 0;
+  /** Time into a kick, 0 with both boots on the pegs. */
+  kickT = 0; kickSide: 1 | -1 = 1; private kickCd = 0;
+  /** The boot is out and has not landed on anyone yet. */
+  kickLive = false;
+  /** Built up by being kicked: 0 steady, 1 off the bike. */
+  shaken = 0; private shakenHold = 0;
+  /** Which way the last kick threw the rider, fading to 0. + is right. */
+  flinch = 0;
   lean = 0;
   throttle = 0; brake = 0;
   trick: TrickId | null = null; trickHold = 0;
@@ -147,6 +164,8 @@ export class Bike {
     this.cF = this.cR = SAG;
     this.gF = this.gR = true;
     this.air = this.crashed = this.wobble = this.boost = this.rail = this.compose = this.preload = this.slide = this.steer = 0;
+    this.kickT = this.kickCd = this.shaken = this.flinch = 0;
+    this.kickLive = false;
     this.trick = null;
     this.speed = speed;
     this.load = G;
@@ -160,14 +179,52 @@ export class Bike {
     if (!full && Math.abs(this.proj.d) > 45 && this.tick % 30 === 0) this.course.project(this.x, this.z, -1, this.proj);
   }
 
-  crash(reason: string) {
+  crash(reason: string, kicked = false) {
     if (this.crashed > 0 || this.invuln > 0) return;
     this.crashed = 0.0001;
     this.crashTime = 0;
     this.flow *= 0.5;
     this.boost = 0;
     this.trick = null;
-    this.events.push({ type: 'crash', reason, speed: this.speed });
+    this.kickT = this.shaken = 0;
+    this.kickLive = false;
+    this.events.push({ type: 'crash', reason, speed: this.speed, kicked });
+  }
+
+  /** Just back on the bike: nothing can knock it over yet. */
+  get safe() {
+    return this.invuln > 0;
+  }
+  /** Off balance, so one good kick is enough: in the air, on one wheel, sliding, or already wobbling. */
+  get unsteady() {
+    return this.air > 0.15 || this.wobble > 0.3 || this.slide > 0.5 || (this.gR && !this.gF && wrapPi(this.pitch - this.slopePitch) > 0.3);
+  }
+
+  /** Throw a boot out to one side, + right. False if the rider is busy. */
+  startKick(side: 1 | -1) {
+    if (this.kickT > 0 || this.kickCd > 0 || this.crashed > 0 || this.frozen || this.trick) return false;
+    this.kickT = 1e-4;
+    this.kickCd = KICK.WAIT;
+    this.kickSide = side;
+    this.kickLive = true;
+    this.events.push({ type: 'kick' });
+    return true;
+  }
+
+  /** Kicked along the ground direction (nx, nz). True if it put the rider on the floor. */
+  takeKick(nx: number, nz: number, power: number, tough: number, reason: string) {
+    const off = this.unsteady, side = nx * Math.cos(this.yaw) - nz * Math.sin(this.yaw) >= 0 ? 1 : -1, shove = 3.5 * power;
+    this.vx += nx * shove;
+    this.vz += nz * shove;
+    this.vL = side * shove;
+    this.wYaw -= side * 1.1 * power;
+    this.roll += side * 0.2 * power;
+    this.flinch = side;
+    this.wobble = Math.max(this.wobble, 0.45);
+    this.shaken = Math.min(1, this.shaken + (KICK.KNOCK * power) / tough);
+    this.shakenHold = KICK.HOLD;
+    if ((off || this.shaken >= 1) && !this.noCrash) this.crash(reason, true);
+    return this.crashed > 0;
   }
 
   respawn(speed = 7) {
@@ -204,6 +261,11 @@ export class Bike {
     this.compose = Math.max(0, this.compose - dt);
     this.wobble = Math.max(0, this.wobble - dt);
     this.techCd = Math.max(0, this.techCd - dt);
+    this.kickCd = Math.max(0, this.kickCd - dt);
+    if (this.kickT > 0 && (this.kickT += dt) > KICK.TIME) this.kickT = 0;
+    this.flinch = approach(this.flinch, 0, 2.2 * dt);
+    if (this.shakenHold > 0) this.shakenHold -= dt;
+    else this.shaken = Math.max(0, this.shaken - KICK.FADE * dt);
 
     const cosP = Math.cos(this.pitch), sinP = Math.sin(this.pitch);
     const hx = -Math.sin(this.yaw), hz = -Math.cos(this.yaw), rx = -hz, rz = hx; // horizontal forward / right

@@ -65,4 +65,4 @@ export function raceSuite(track: TrackId) {
     });
   });
 }
-const idleRide = { throttle: 0.6, brake: 0, steer: 0, lean: 0, preload: false, flow: false, tech: false, trick: null, shift: 0 } as const;
+const idleRide = { throttle: 0.6, brake: 0, steer: 0, lean: 0, preload: false, flow: false, tech: false, kick: false, trick: null, shift: 0 } as const;

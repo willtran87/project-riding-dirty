@@ -97,6 +97,8 @@ export function sanitize(raw: unknown): Profile {
   };
   const binds = structuredClone(DEFAULT_BINDS);
   if (s.binds) for (const k of Object.keys(binds) as Action[]) if (Array.isArray(s.binds[k]) && s.binds[k].every((x) => typeof x === 'string')) binds[k] = s.binds[k].slice(0, 3);
+    // an action added since this was saved must not take a key the rider already uses
+    else binds[k] = binds[k].filter((c) => !Object.values(s.binds!).some((v) => Array.isArray(v) && v.includes(c)));
   const t = r.tour;
   return {
     v: 1,
