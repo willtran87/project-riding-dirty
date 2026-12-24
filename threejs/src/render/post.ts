@@ -7,6 +7,12 @@ export type QualityId = 'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA';
 export interface Quality {
   shadow: number;
   shadowFar: number;
+  /** Two maps keep close shadows sharp while others reach far. One is cheaper. */
+  shadowMaps: 1 | 2;
+  /** Things with a smaller outline than this (square metres) throw no shadow. */
+  shadowMin: number;
+  /** Riders further off than this (metres) throw no shadow. */
+  shadowRider: number;
   msaa: number;
   ao: 0 | 1 | 2;
   scale: number;
@@ -17,10 +23,10 @@ export interface Quality {
   lod: number;
 }
 export const QUALITY: Record<QualityId, Quality> = {
-  LOW: { shadow: 1024, shadowFar: 90, msaa: 0, ao: 0, scale: 0.8, grass: 0.35, range: 230, particles: 0.45, crowd: 0.4, lod: 0.7 },
-  MEDIUM: { shadow: 2048, shadowFar: 130, msaa: 0, ao: 0, scale: 1, grass: 0.65, range: 320, particles: 0.7, crowd: 0.7, lod: 0.85 },
-  HIGH: { shadow: 2048, shadowFar: 170, msaa: 4, ao: 1, scale: 1, grass: 1, range: 440, particles: 1, crowd: 1, lod: 1 },
-  ULTRA: { shadow: 4096, shadowFar: 230, msaa: 4, ao: 2, scale: 1.25, grass: 1.25, range: 640, particles: 1.3, crowd: 1, lod: 1.4 },
+  LOW: { shadow: 1536, shadowFar: 45, shadowMaps: 1, shadowMin: 4.5, shadowRider: 28, msaa: 0, ao: 0, scale: 0.8, grass: 0.35, range: 230, particles: 0.45, crowd: 0.4, lod: 0.7 },
+  MEDIUM: { shadow: 2048, shadowFar: 130, shadowMaps: 2, shadowMin: 0, shadowRider: Infinity, msaa: 0, ao: 0, scale: 1, grass: 0.65, range: 320, particles: 0.7, crowd: 0.7, lod: 0.85 },
+  HIGH: { shadow: 2048, shadowFar: 170, shadowMaps: 2, shadowMin: 0, shadowRider: Infinity, msaa: 4, ao: 1, scale: 1, grass: 1, range: 440, particles: 1, crowd: 1, lod: 1 },
+  ULTRA: { shadow: 4096, shadowFar: 230, shadowMaps: 2, shadowMin: 0, shadowRider: Infinity, msaa: 4, ao: 2, scale: 1.25, grass: 1.25, range: 640, particles: 1.3, crowd: 1, lod: 1.4 },
 };
 
 /** Radial streaking toward the edges at speed. Skips itself when idle. */
@@ -67,8 +73,16 @@ class GradeEffect extends Effect {
   }
 }
 
+/** The composer's own buffers, which its type leaves out. */
+interface Buffers {
+  inputBuffer: THREE.WebGLRenderTarget;
+  outputBuffer: THREE.WebGLRenderTarget;
+  depthRenderTarget: THREE.WebGLRenderTarget | null;
+}
+
 export class Post {
   readonly composer: EffectComposer;
+  private refit: Generator<void, void> | null = null;
   private readonly renderPass: RenderPass;
   private readonly ao: N8AOPostPass | null = null;
   private readonly speed = new SpeedEffect();
@@ -76,6 +90,8 @@ export class Post {
   private readonly bloom: BloomEffect;
   constructor(private readonly renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, readonly q: Quality) {
     this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: q.msaa });
+    // only full-screen passes draw to the second buffer, and they have no edges to smooth
+    this.composer.outputBuffer.samples = 0;
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
     if (q.ao) {
@@ -139,14 +155,61 @@ export class Post {
     if (o.fade !== undefined) g.get('uFade')!.value = o.fade;
     if (o.grain !== undefined) g.get('uGrain')!.value = o.grain;
   }
+  /** Match the canvas at once. */
   setSize(w: number, h: number) {
+    this.refit?.return();
     this.composer.setSize(w, h);
-    void this.renderer;
+  }
+  /** Move to another pixel ratio over the next few frames. Making every buffer in one go freezes the picture. */
+  fit(ratio: number) {
+    this.refit?.return();
+    this.refit = this.resizeSlowly(ratio);
+  }
+  private *resizeSlowly(ratio: number): Generator<void, void> {
+    const r = this.renderer, c = this.composer as unknown as Buffers, { x, y } = r.getSize(new THREE.Vector2()).multiplyScalar(ratio).floor(), made: THREE.WebGLRenderTarget[] = [];
+    const make = (like: THREE.WebGLRenderTarget) => {
+      const t = like.clone();
+      t.setSize(x, y);
+      made.push(t);
+      // the graphics card only makes room for it on first use
+      r.setRenderTarget(t);
+      r.clear();
+      r.setRenderTarget(null);
+      return t;
+    };
+    try {
+      const input = make(c.inputBuffer);
+      yield;
+      const output = make(c.outputBuffer);
+      yield;
+      const depth = c.depthRenderTarget && make(c.depthRenderTarget);
+      if (depth) yield;
+      for (const t of [c.inputBuffer, c.outputBuffer, c.depthRenderTarget]) t?.dispose();
+      Object.assign(c, { inputBuffer: input, outputBuffer: output, depthRenderTarget: depth });
+      made.length = 0;
+      // passes that read depth go pixel by pixel and have to change along with it, the rest can follow
+      for (const p of this.composer.passes)
+        if (p.needsDepthTexture) {
+          p.setDepthTexture(depth!.depthTexture!);
+          p.setSize(x, y);
+        }
+      for (const p of this.composer.passes)
+        if (!p.needsDepthTexture) {
+          if (p !== this.renderPass) yield;
+          p.setSize(x, y);
+        }
+      yield;
+      r.setPixelRatio(ratio);
+    } finally {
+      for (const t of made) t.dispose();
+    }
   }
   render(dt: number) {
+    if (this.refit?.next().done) this.refit = null;
     this.composer.render(dt);
   }
   dispose() {
+    this.refit?.return();
     this.composer.dispose();
   }
 }

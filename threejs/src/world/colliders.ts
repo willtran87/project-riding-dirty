@@ -8,16 +8,20 @@ export interface Collider {
   /** Soft things (bales, tyres, bushes) slow you; hard things stop you. */
   soft: boolean;
   id: number;
+  /** Only there when the course is ridden this way: 1 forwards, -1 backwards. */
+  way: 0 | 1 | -1;
 }
 const CELL = 8;
 export class Colliders {
   private readonly grid = new Map<number, Collider[]>();
   readonly all: Collider[] = [];
+  /** The way the course is being ridden. */
+  way: 1 | -1 = 1;
   private key(x: number, z: number) {
     return (Math.floor(x / CELL) + 4096) * 8192 + Math.floor(z / CELL) + 4096;
   }
-  add(x: number, z: number, r: number, h: number, soft: boolean) {
-    const c: Collider = { x, z, r, h, soft, id: this.all.length };
+  add(x: number, z: number, r: number, h: number, soft: boolean, way: Collider['way'] = 0) {
+    const c: Collider = { x, z, r, h, soft, id: this.all.length, way };
     this.all.push(c);
     for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL); i++)
       for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL); j++) {

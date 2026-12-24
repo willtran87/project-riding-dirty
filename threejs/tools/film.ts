@@ -61,7 +61,7 @@ const RUNS: Run[] = [
   { event: ev('MESA_MAIN'), seed: 1, pace: 0.9, setup: (r) => (who(r, 'TANK').feud = 3), cuts: [{ name: 'foul', when: kicked('TANK', 'PLAYER'), before: 5.4, after: 0.9 }] },
   // the gate, and what comes after it
   { event: ev('MESA_MAIN'), seed: 4, pace: 0.95, cuts: [{ name: 'gate', when: (r) => r.time >= 0, before: 5.9, after: 3.9 }] },
-  { event: ev('MESA_MAIN'), seed: 203, pace: 0.93, hand: brawler(), setup: (r) => (who(r, 'TANK').feud = 3), cuts: [{ name: 'payback', cast: ['PLAYER', 'TANK'], when: kicked('PLAYER', 'TANK'), before: 4.6, after: 0.7 }] },
+  { event: ev('MESA_MAIN'), seed: 182, pace: 0.93, hand: brawler(), setup: (r) => (who(r, 'TANK').feud = 3), cuts: [{ name: 'payback', cast: ['PLAYER', 'TANK'], when: kicked('PLAYER', 'TANK'), before: 4.6, after: 0.7 }] },
 ];
 
 function record(run: Run): Reel {

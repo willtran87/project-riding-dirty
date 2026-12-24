@@ -33,7 +33,7 @@ for (const [k, v] of steps) {
       const t = Date.now();
       await p.evaluate(async (id) => { const m = await import('/src/data/events.ts'); await window.app.start(m.findEvent(id)); window.app.session.race.opt.autopilot = true; }, v);
       console.log('ride', v, Date.now() - t, 'ms');
-    } else if (k === 'fps') console.log('fps', await p.evaluate((sec) => new Promise((res) => { const d = []; let l = performance.now(); const e = l + sec * 1000; const f = (n) => { d.push(n - l); l = n; if (n < e) requestAnimationFrame(f); else { d.sort((a, b) => a - b); const i = window.app.stage.renderer.info; res(`${(1000 / (d.reduce((a, b) => a + b, 0) / d.length)).toFixed(0)} avg, p95 ${d[Math.floor(d.length * 0.95)].toFixed(1)}ms, max ${d[d.length - 1].toFixed(0)}ms, calls ${i.render.calls}, tris ${(i.render.triangles / 1e6).toFixed(2)}M, res ${window.app.stage.res}`); } }; requestAnimationFrame(f); }), Number(v)));
+    } else if (k === 'fps') console.log('fps', await p.evaluate((sec) => new Promise((res) => { const d = []; let l = performance.now(); const e = l + sec * 1000; const f = (n) => { d.push(n - l); l = n; if (n < e) requestAnimationFrame(f); else { d.sort((a, b) => a - b); const i = window.app.stage.renderer.info; res(`${(1000 / (d.reduce((a, b) => a + b, 0) / d.length)).toFixed(0)} avg, p95 ${d[Math.floor(d.length * 0.95)].toFixed(1)}ms, max ${d[d.length - 1].toFixed(0)}ms, calls ${i.render.calls}, tris ${(i.render.triangles / 1e6).toFixed(2)}M, res ${window.app.stage.pace.scale.toFixed(2)}`); } }; requestAnimationFrame(f); }), Number(v)));
   } catch (e) { console.log('STEP', k, v, String(e.message).slice(0, 300)); }
 }
 await b.close();

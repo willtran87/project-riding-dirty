@@ -200,9 +200,13 @@ export class Bike {
     return this.air > 0.15 || this.wobble > 0.3 || this.slide > 0.5 || (this.gR && !this.gF && wrapPi(this.pitch - this.slopePitch) > 0.3);
   }
 
+  /** Ready to put a boot out. */
+  get canKick() {
+    return this.kickT <= 0 && this.kickCd <= 0 && this.crashed <= 0 && !this.frozen && !this.trick;
+  }
   /** Throw a boot out to one side, + right. False if the rider is busy. */
   startKick(side: 1 | -1) {
-    if (this.kickT > 0 || this.kickCd > 0 || this.crashed > 0 || this.frozen || this.trick) return false;
+    if (!this.canKick) return false;
     this.kickT = 1e-4;
     this.kickCd = KICK.WAIT;
     this.kickSide = side;
@@ -688,6 +692,7 @@ export class Bike {
   private collide() {
     if (!this.colliders) return;
     for (const o of this.colliders.near(this.x, this.z)) {
+      if (o.way === -this.colliders.way) continue;
       const dx = this.x - o.x, dz = this.z - o.z, R = o.r + 0.42;
       const d2 = dx * dx + dz * dz;
       if (d2 > R * R || this.y - COM_H - this.terrain.height(o.x, o.z) > o.h) continue;

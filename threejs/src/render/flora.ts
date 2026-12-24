@@ -263,7 +263,7 @@ export class Flora {
   range = 420;
   detail = 1;
 
-  constructor(assets: Assets, private readonly scenery: Scenery, q: { a2c: boolean; range: number; grass: number; shadowFar: number }) {
+  constructor(assets: Assets, private readonly scenery: Scenery, q: { a2c: boolean; range: number; grass: number; shadowFar: number; shadowMin: number }) {
     const id = scenery.course.def.id;
     this.range = q.range;
     this.shadowFar = q.shadowFar;
@@ -299,9 +299,10 @@ export class Flora {
     };
     for (const [k, n] of count) {
       const low = assets.nature[k + '_lod'];
-      const isSmall = k === 'sage' || k === 'fern';
-      this.near.set(k, new Batch(parts(k, isSmall), low ? Math.min(n, 420) : n, true, this.group));
-      if (low) this.far.set(k, new Batch(parts(k + '_lod'), n, true, this.group));
+      const isSmall = k === 'sage' || k === 'fern', own = parts(k, isSmall);
+      const casts = Math.max(...own.map(({ geo: { boundingBox: b } }) => Math.max(b!.max.x - b!.min.x, b!.max.z - b!.min.z) * b!.max.y)) >= q.shadowMin;
+      this.near.set(k, new Batch(own, low ? Math.min(n, 420) : n, casts, this.group));
+      if (low) this.far.set(k, new Batch(parts(k + '_lod'), n, casts, this.group));
     }
     for (const k of id === 'PINE' ? ['grass', 'fern2', 'pebbles'] : ['drygrass', 'sage2', 'pebbles', 'deadbush']) this.grass.set(k, new Batch(parts(k.replace('2', ''), true), 16000, false, this.group));
   }

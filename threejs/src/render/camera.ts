@@ -41,13 +41,14 @@ export class CameraRig {
     this.kick = Math.min(1, this.kick + v);
   }
 
-  /** `body` is where a fallen rider is. The camera leaves the bike to it and stays with them. */
+  /** `body` is where a fallen rider is. The camera leaves the bike to it and stays with them, standing back so both are in view. */
   follow(p: Pose, dt: number, terrain: Terrain, course: Course, head: THREE.Vector3 | null, body: THREE.Vector3 | null = null) {
     this.t += dt;
     this.trauma = Math.max(0, this.trauma - dt * 1.7);
     this.kick = damp(this.kick, 0, 3, dt);
     const down = body ? smooth(0, 0.4, p[P.CRASH]) : 0, cam = this.cam, v = Math.max(0, p[P.VT]);
     const x = lerp(p[P.X], body?.x ?? 0, down), y = lerp(p[P.Y], (body?.y ?? 0) + 0.2, down), z = lerp(p[P.Z], body?.z ?? 0, down);
+    const apart = body ? down * Math.min(7, Math.hypot(body.x - p[P.X], body.z - p[P.Z])) : 0;
     const back = this.lookBack ? Math.PI : 0;
     // from inside the helmet, clip the collar and shoulders away
     const near = this.mode === 'HELMET' && head ? 0.44 : 0.12;
@@ -77,7 +78,7 @@ export class CameraRig {
     if (this.fresh) this.yaw = heading;
     this.yaw = wrapPi(this.yaw + wrapPi(heading - this.yaw) * (1 - Math.exp(-(air ? 1.6 : 4.6) * (1 - down) * dt)));
     const yaw = this.yaw + back;
-    this.dist = damp(this.dist, (close ? 3.15 : 4.55) + v * 0.035 + (p[P.BOOST] === 1 ? 0.7 : 0), 4, dt);
+    this.dist = damp(this.dist, (close ? 3.15 : 4.55) + v * 0.035 + (p[P.BOOST] === 1 ? 0.7 : 0) + apart * 0.7, 4, dt);
     const h = (close ? 1.25 : 1.78) + v * 0.012;
     if (this.fresh) this.y = y;
     this.y = damp(this.y, y, air ? 7 : 11, dt);

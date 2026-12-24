@@ -69,6 +69,7 @@ Custom race on the menu sets the track, kind, direction, laps, rivals and weathe
 | Folder | Contents |
 | --- | --- |
 | `src/sim` | Bike physics, rivals, race rules, tricks and ghosts. Runs at a fixed 120 Hz and never touches the page, so tests drive the same code as the game. |
+| `src/core` | Shared sums: maths, colours, and the automatic resolution that keeps frames on time |
 | `src/world` | Courses, terrain, surfaces and where scenery stands |
 | `src/render` | Ground, plants, bikes and riders, sky, weather, particles, camera, post-processing |
 | `src/audio` | Engine, crowd, effects and music, all synthesised in the browser |
@@ -100,7 +101,7 @@ Nothing in it is video. `npm run film` rides real races headless and keeps the g
 - `src/audio/score.ts` is the music. Its hits are written on the same beats as the cuts, so move both together.
 - `src/film/opening.ts` plays it all, in time with the audio clock.
 
-`tests/film.test.ts` fails when a track has changed under the recorded riding or a shot runs past the end of its take. Run `npm run film` to record it again.
+`tests/film.test.ts` fails when a track has changed under the recorded riding or a shot runs past the end of its take. Run `npm run film` to record it again. If it stops because a moment never came, that race now goes differently: give its run in `tools/film.ts` another seed.
 
 ## Loading
 

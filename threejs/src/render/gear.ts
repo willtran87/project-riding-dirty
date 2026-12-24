@@ -1,5 +1,6 @@
 import type * as THREE from 'three';
-import { inkOn, luminance, SPONSOR_MARK, type Livery } from './livery';
+import { inkOn, luminance } from '../core/colour';
+import { SPONSOR_MARK, type Livery } from './livery';
 import { canvasTex, checker, text } from './signs';
 
 type C = CanvasRenderingContext2D;

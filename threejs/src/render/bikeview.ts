@@ -2,19 +2,22 @@ import * as THREE from 'three';
 import { clamp, damp, lerp, sat, smooth } from '../core/math';
 import { COM_H, SAG } from '../sim/bike';
 import { POSE as P, TRICKS, type Pose } from '../sim/pose';
-import { pickLod, SLOTS, type Assets, type Part, type Slot } from './assets';
+import { BIKE_PARTS, pickLod, SLOTS, type Assets, type Slot } from './assets';
 import { GLOBALS } from './chunks';
 import { gearDetail, gearTexture } from './gear';
 import { MUD } from './grime';
 import { liveryTexture, paletteFor, PRINTED, type Livery } from './livery';
 import { Ragdoll } from './ragdoll';
 import { aim, ARM, LEG, REST, type BoneName, type Limb } from './skeleton';
+import { RIDER_LAYER } from './sunshadow';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const t1 = V(), t2 = V(), t4 = V(), q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), e1 = new THREE.Euler();
 /** The parts of a fallen bike that reach the ground: tyres, bar ends, tail. */
 const CORNERS = [V(0, 0.02, -0.74), V(0, 0.02, 0.74), V(0, 0.36, -1.08), V(0, 0.36, 1.06), V(0.38, 1.1, -0.3), V(-0.38, 1.1, -0.3), V(0, 0.92, 0.95), V(0, 0.9, 0.2)];
 const AXLE_F = V(0, 0.352, -0.74), PIVOT = V(0, 0.405, 0.13);
+/** Nothing of the rider is ever further than this from the chest, in the seat, stretched out in a trick or thrown off. */
+const REACH = 1.9;
 
 interface Paint {
   m: THREE.MeshStandardMaterial;
@@ -102,11 +105,14 @@ export type Mood = 'ride' | 'idle' | 'cheer';
 export class BikeView {
   readonly root = new THREE.Group();
   readonly chassis = new THREE.Group();
-  private readonly steerG = new THREE.Group();
-  private readonly fork = new THREE.Group();
-  private readonly swing = new THREE.Group();
-  private readonly wheelF: THREE.Mesh;
-  private readonly wheelR: THREE.Mesh;
+  // the bike is one mesh with a bone for each moving piece. The bones stay out of the scene and are placed relative to the chassis.
+  private readonly body: THREE.SkinnedMesh;
+  private readonly frame = new THREE.Bone();
+  private readonly steerG = new THREE.Bone();
+  private readonly fork = new THREE.Bone();
+  private readonly wheelF = new THREE.Bone();
+  private readonly swing = new THREE.Bone();
+  private readonly wheelR = new THREE.Bone();
   private readonly rider: THREE.SkinnedMesh;
   private readonly bones = {} as Record<BoneName, THREE.Bone>;
   private readonly restPos = {} as Record<BoneName, THREE.Vector3>;
@@ -119,6 +125,8 @@ export class BikeView {
   private lod = 0;
   /** Distance at which the light model takes over. */
   lodDist = 24;
+  /** Distance beyond which there is no shadow. */
+  shadowDist = Infinity;
   // sprung mass follow-through
   private bob = 0; private bobV = 0; private sway = 0; private surge = 0; private pvy = 0; private pvt = 0; private squash = 0;
   private time = Math.random() * 10;
@@ -135,34 +143,25 @@ export class BikeView {
   constructor(assets: Assets, livery: Livery, private readonly opts: { ghost?: boolean; texSize?: number } = {}) {
     this.mat = bikeMaterial(livery, liveryTexture(livery, opts.texSize ?? 1024), !!opts.ghost);
     this.gear = bikeMaterial(livery, gearTexture(livery, this.gearSize()), !!opts.ghost, this.mat);
-    const A = assets.bike;
-    const mk = (n: string, parent: THREE.Object3D) => {
-      const mesh = new THREE.Mesh(A[n].geo, this.mat.m);
-      mesh.castShadow = !opts.ghost;
-      mesh.receiveShadow = !opts.ghost;
-      parent.add(mesh);
-      this.useLod(mesh);
-      return mesh;
-    };
     this.root.add(this.chassis);
-    mk('chassis', this.chassis);
-    const st: Part = A.steer;
+    const { geo, rest } = assets.bike, st = rest.steer;
     this.rake = st.quaternion.clone();
     this.steerG.position.copy(st.position);
     this.steerG.quaternion.copy(this.rake);
-    this.chassis.add(this.steerG);
-    mk('steer', this.steerG);
     // front axle expressed in steering space so the fork slides along its own axis
     this.forkRest = AXLE_F.clone().sub(st.position).applyQuaternion(this.rake.clone().invert());
     this.fork.position.copy(this.forkRest);
+    this.fork.add(this.wheelF);
     this.steerG.add(this.fork);
-    mk('forkLower', this.fork);
-    this.wheelF = mk('wheelF', this.fork);
     this.swing.position.copy(PIVOT);
-    this.chassis.add(this.swing);
-    mk('swingarm', this.swing);
-    this.wheelR = mk('wheelR', this.swing);
-    this.wheelR.position.copy(A.wheelR.position).sub(PIVOT);
+    this.wheelR.position.copy(rest.wheelR.position).sub(PIVOT);
+    this.swing.add(this.wheelR);
+    this.frame.add(this.steerG, this.swing);
+    this.frame.updateMatrixWorld(true);
+    const parts: Record<(typeof BIKE_PARTS)[number], THREE.Bone> = { chassis: this.frame, steer: this.steerG, forkLower: this.fork, wheelF: this.wheelF, swingarm: this.swing, wheelR: this.wheelR };
+    this.body = this.skinned(geo, this.mat.m, BIKE_PARTS.map((n) => parts[n]), BIKE_PARTS.map(() => new THREE.Matrix4()));
+    this.body.bindMode = THREE.DetachedBindMode;
+    this.body.boundingSphere = new THREE.Sphere(V(0, 0.62, 0), 1.5);
 
     const R = assets.rider;
     const bones = R.bones.map((b) => {
@@ -175,13 +174,8 @@ export class BikeView {
     });
     // bones live flat in chassis space, so the bind pose is a pure translation
     const inv = R.bones.map((b) => new THREE.Matrix4().makeTranslation(V().setFromMatrixPosition(b.world).negate()));
-    this.rider = new THREE.SkinnedMesh(R.geo, this.gear.m);
-    this.rider.frustumCulled = false;
-    this.rider.castShadow = !opts.ghost;
-    this.rider.receiveShadow = !opts.ghost;
-    this.chassis.add(this.rider);
-    this.rider.bind(new THREE.Skeleton(bones, inv), new THREE.Matrix4());
-    this.useLod(this.rider);
+    this.rider = this.skinned(R.geo, this.gear.m, bones, inv);
+    this.rider.boundingSphere = new THREE.Sphere(V(0, 1.3, 0), REACH);
     if (opts.ghost) this.root.traverse((o) => (o.renderOrder = 5));
   }
 
@@ -206,9 +200,15 @@ export class BikeView {
     this.mat.u.uDirtCol.value.set(hex);
   }
 
-  private useLod(m: THREE.Mesh) {
-    m.onBeforeRender = () => pickLod(m.geometry, this.lod);
-    m.onBeforeShadow = () => pickLod(m.geometry, 1);
+  private skinned(geo: THREE.BufferGeometry, mat: THREE.Material, bones: THREE.Bone[], inv: THREE.Matrix4[]) {
+    const m = new THREE.SkinnedMesh(geo, mat);
+    m.castShadow = m.receiveShadow = !this.opts.ghost;
+    m.layers.set(RIDER_LAYER);
+    m.bind(new THREE.Skeleton(bones, inv), new THREE.Matrix4());
+    m.onBeforeRender = () => pickLod(geo, this.lod);
+    m.onBeforeShadow = () => pickLod(geo, 1);
+    this.chassis.add(m);
+    return m;
   }
 
   /** Chassis transform from the simulated centre of mass. */
@@ -237,6 +237,7 @@ export class BikeView {
   update(p: Pose, dt: number, camDist = 0, ground?: (x: number, z: number) => number) {
     this.time += dt;
     this.lod = camDist > this.lodDist ? 1 : 0;
+    this.body.castShadow = this.rider.castShadow = !this.opts.ghost && camDist < this.shadowDist;
     // with nobody on it, a bike in the air leans further over until the ground takes it, and its bars flap
     const fell = p[P.CRASH], high = fell > 0 && ground ? p[P.Y] - ground(p[P.X], p[P.Z]) > 0.45 : false;
     this.topple = fell > 0 ? (high ? clamp(this.topple + (p[P.ROLL] >= 0 ? 1.1 : -1.1) * dt, -0.7, 0.7) : damp(this.topple, 0, 6, dt)) : 0;
@@ -251,6 +252,7 @@ export class BikeView {
     this.wheelR.rotation.x = -p[P.WR];
     this.mat.u.uDirt.value = this.dirt;
     this.mat.u.uMud.value = this.mud;
+    this.frame.updateMatrixWorld(true);
     this.chassis.updateMatrix();
     this.root.updateMatrixWorld(true);
 
@@ -424,6 +426,7 @@ export class BikeView {
     const b = this.bones[n];
     b.position.copy(pos);
     b.quaternion.copy(q);
+    if (n === 'chest') this.rider.boundingSphere!.center.copy(pos);
     if (n === 'head') b.scale.setScalar(this.hideHead ? 1e-3 : 1);
   }
 
@@ -508,6 +511,7 @@ export class BikeView {
     this.mat.map.dispose();
     this.gear.m.dispose();
     this.gear.map.dispose();
+    this.body.skeleton.dispose();
     this.rider.skeleton.dispose();
   }
 }

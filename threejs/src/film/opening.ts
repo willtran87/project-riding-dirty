@@ -280,6 +280,7 @@ export class Opening {
     // a long lens brings everything closer
     const seen = d * Math.tan((c.fov * Math.PI) / 360) * 1.66;
     v.lodDist = 26 * this.host.stage.quality.lod;
+    v.shadowDist = this.host.stage.quality.shadowRider;
     v.update(p, dt, seen, (x, z) => T.height(x, z));
     if (dt > 0 && seen < 80) this.dirt.ride(w, p, v, dt, seen);
   }
