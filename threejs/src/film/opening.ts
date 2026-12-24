@@ -57,7 +57,7 @@ export class Opening {
   /** Real seconds, so a slow machine does not hold the black cards for longer. */
   private clock = 0;
   private done: () => void = () => undefined;
-  private waits: { at: number; go: () => void }[] = [];
+  private waits: (() => void)[] = [];
 
   constructor(private readonly host: Host, private readonly ui: FilmUi) {}
 
@@ -71,7 +71,7 @@ export class Opening {
     this.world = await this.host.scene(a.track, a.look);
     this.dirt = new Dirt(this.host.stage, this.world);
   }
-  /** Draw each act once behind the black, so its first frame is not a slow one. The words on the black stay up. */
+  /** Draw each act once behind the black, so its first frame is not a slow one. */
   private warmUp(a: Act) {
     this.act = a;
     this.shot = -1;
@@ -112,28 +112,29 @@ export class Opening {
     this.over = true;
     this.score?.cut();
     this.ui.dark(true, true);
-    this.waits.splice(0).forEach((w) => w.go());
+    this.waits.splice(0).forEach((go) => go());
     this.done();
   }
 
+  /** On a timer, not on frames: browsers hold those back while the screen is plain black. */
   private wait(sec: number) {
-    return this.over ? Promise.resolve() : new Promise<void>((go) => this.waits.push({ at: performance.now() / 1000 + sec, go }));
+    return this.over ? Promise.resolve() : new Promise<void>((go) => {
+      this.waits.push(go);
+      setTimeout(go, sec * 1000);
+    });
   }
 
-  /** Black, with a line on it if the act has one, for as long as the next place takes to build. */
+  /** Black, for as long as the next place takes to build. */
   private async set(a: Act) {
     const first = a === ACTS[0];
     this.act = null;
     this.ui.dark(true);
-    this.ui.plate('');
-    this.ui.line('');
     if (a.id === 'storm') this.host.audio.thunder();
     const held = this.wait(a.hold * BEAT);
     await this.wait(first ? 0 : BEAT);
-    if (a.card) this.ui.line(a.card, true);
     if (!first) {
       if (a.track !== this.world.id) await this.place(a);
-      // one painter at a time, or the words stutter. Not one a frame: a still, half-hidden page may only get one a second.
+      // one painter at a time, so Skip still answers
       for (const id of new Set(a.shots.flatMap((s) => this.reel[s.take].cast))) if (!this.host.riders.has(id)) {
         this.view(id);
         await new Promise((r) => setTimeout(r, 12));
@@ -152,7 +153,6 @@ export class Opening {
     this.t = 0;
     this.t0 = c ? c.currentTime + 0.05 : 0;
     this.score?.act(a.id, this.t0, beatsOf(a));
-    this.ui.line('');
     this.ui.dark(false);
     return new Promise<void>((go) => (this.done = go));
   }
@@ -167,10 +167,6 @@ export class Opening {
   // ------------------------------------------------------------------ frame
   frame(real: number) {
     this.clock = performance.now() / 1000;
-    for (const w of this.waits.filter((x) => x.at <= this.clock)) {
-      this.waits.splice(this.waits.indexOf(w), 1);
-      w.go();
-    }
     if (!this.act || this.over) return;
     // the band keeps time: drift toward its clock, or jump if a frame took far too long
     const c = this.host.audio.ctx;
@@ -213,7 +209,7 @@ export class Opening {
     this.film(s, f, real, profile.settings.motion);
     this.effects(s, b, a, dt, speed);
     if (!hidden) {
-      this.words(s, b);
+      this.ui.title(s.title !== undefined && b >= s.title);
       this.listen(s, speed, real);
     }
     const p = this.poses[s.who ?? 0];
@@ -355,14 +351,8 @@ export class Opening {
     audio.thunder();
   }
 
-  private words(s: Shot, b: number) {
-    this.ui.line(s.line && b >= s.line.from && b < s.line.to ? s.line.text : '');
-    this.ui.plate(s.plate && b >= s.plate.from ? s.plate.id : '');
-    this.ui.title(s.title !== undefined && b >= s.title);
-  }
-
   private readonly ears: Listen = { rpm: 0, throttle: 0, speed: 0, grounded: true, surface: 'PACKED', spin: 0, slide: 0, boost: false, crashed: false, helmet: false, crowd: 0, rain: 0, wind: 0, others: [], own: 0 };
-  /** What the camera hears. Slowed time sounds slower, and a frozen frame is silent. */
+  /** What the camera hears. Slowed time sounds slower. */
   private listen(s: Shot, speed: number, real: number) {
     const l = this.ears, stage = this.host.stage, who = s.who ?? 0, p = this.poses[who], e = stage.camera.matrixWorld.elements, c = this.lens.pos, slow = sat(speed) ** 0.6, own = (s.ear ?? 0) * sat(speed * 2);
     l.own = own;

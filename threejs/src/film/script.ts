@@ -13,7 +13,7 @@ export interface Shot {
   from?: number;
   /** ...or the beat of the shot that moment should land on. */
   hit?: number;
-  /** Speed of time: one number, or [beat, speed] points to glide between. 0 is a freeze frame. */
+  /** Speed of time: one number, or [beat, speed] points to glide between. */
   rate?: number | [number, number][];
   cam: Cam;
   /** Who the shot is about. */
@@ -24,10 +24,6 @@ export interface Shot {
   hand?: number;
   blur?: number;
   mood?: 'ride' | 'idle';
-  /** Words over the picture, from one beat to another. */
-  line?: { text: string; from: number; to: number };
-  /** A rival's name, number and habit, from a beat to the end of the shot. */
-  plate?: { id: string; from: number };
   /** Brightness, from `a` to `b` between two beats. */
   fade?: { from: number; to: number; a: number; b: number };
   /** The beat the game's name comes up on. */
@@ -37,8 +33,7 @@ export interface Act {
   id: 'dawn' | 'storm' | 'rivals' | 'gate';
   track: TrackId;
   look: Look;
-  /** Words on black while the scene is set, and how long they stay at least. */
-  card?: string;
+  /** Beats of black before it, at least: longer if the place is not built yet. */
   hold: number;
   shots: Shot[];
 }
@@ -53,7 +48,7 @@ const SUNSET = air('MESA', 'SUNSET');
 export const ACTS: Act[] = [
   {
     id: 'dawn', track: 'QUARRY', look: DAWN, hold: 2, shots: [
-      { beats: 16, take: 'haul', from: -5, cam: around(0, { turn: [2.2, 1.7], pitch: [0.3, 0.16], dist: [78, 44], fov: 30, y: 4 }), hand: 0.1, line: { text: 'Learn the ground.', from: 8, to: 15 }, fade: { from: 0, to: 6, a: 0, b: 1 } },
+      { beats: 16, take: 'haul', from: -5, cam: around(0, { turn: [2.2, 1.7], pitch: [0.3, 0.16], dist: [78, 44], fov: 30, y: 4 }), hand: 0.1, fade: { from: 0, to: 6, a: 0, b: 1 } },
       { beats: 6, take: 'rim', from: -2.6, cam: bolted(0, [0.75, 0.42, 1.35], [0.1, 0.36, -0.9], 46), ear: 1, blur: 0.35 },
       { beats: 6, take: 'rim', from: 1.1, cam: trackside(0, { s: 1062, d: 3.2, h: 0.3, fov: 40 }), hand: 0.7 },
       { beats: 8, take: 'rim', from: 3.4, cam: around(0, { turn: [1.25, 2.0], pitch: 0.05, dist: [4.4, 3.6], fov: 40, y: 0.1 }), hand: 0.5 },
@@ -62,7 +57,7 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    id: 'storm', track: 'PINE', look: STORM, card: 'It won’t stay dry.', hold: 6, shots: [
+    id: 'storm', track: 'PINE', look: STORM, hold: 2, shots: [
       { beats: 6, take: 'timber', from: -2.6, cam: trackside(0, { s: 402, d: -4.2, h: 1.1, fov: 36 }), hand: 0.6 },
       { beats: 6, take: 'creek', from: -1.05, rate: [[0, 1], [2.5, 1], [3, 0.4], [6, 0.4]], cam: trackside(0, { s: 757, d: 1.4, h: 0.45, fov: [36, 42] }), hand: 0.4 },
       { beats: 4, take: 'creek', from: 1.6, cam: around(0, { turn: 0.1, pitch: 0.18, dist: 3.8, fov: 70, z: 3 }), ear: 1, blur: 0.4 },
@@ -71,18 +66,17 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    id: 'rivals', track: 'MESA', look: SUNSET, hold: 3, shots: [
+    id: 'rivals', track: 'MESA', look: SUNSET, hold: 2, shots: [
       { beats: 8, take: 'pack', from: -0.35, rate: [[0, 1], [1, 0.42], [8, 0.42]], cam: trackside(0, { s: 146, d: -2, h: 0.7, fov: 40 }), hand: 0.3 },
-      { beats: 4, take: 'rook', from: 0, rate: [[0, 1], [1.5, 1], [1.8, 0], [4, 0]], cam: around(0, { turn: [2.5, 2.2], pitch: 0.06, dist: [4.4, 3.6], fov: 38, y: 0.15 }), plate: { id: 'ROOK', from: 1.5 } },
-      { beats: 4, take: 'gate', who: 3, from: 1.5, rate: [[0, 1], [1.5, 1], [1.8, 0], [4, 0]], cam: around(3, { turn: [2.8, 3.05], pitch: 0.04, dist: [4.6, 3.3], fov: 38, y: 0.15 }), plate: { id: 'NOVA', from: 1.5 } },
-      { beats: 4, take: 'brick', from: 0.1, rate: [[0, 1], [1.5, 1], [1.8, 0], [4, 0]], cam: around(0, { turn: [2.0, 1.75], pitch: -0.14, dist: [4.6, 3.8], fov: 40 }), plate: { id: 'BRICK', from: 1.5 } },
-      { beats: 4, take: 'foul', who: 10, from: -2, rate: [[0, 1], [1.5, 1], [1.8, 0], [4, 0]], cam: around(10, { turn: [3.3, 3.55], pitch: 0.06, dist: [4.2, 3.3], fov: 38, x: [-0.4, -0.9], y: 0.15 }), plate: { id: 'TANK', from: 1.5 } },
-      { beats: 6, take: 'foul', from: -4.4, cam: around(0, { turn: [0.5, 0.2], pitch: 0.2, dist: 5, fov: 56, z: 3 }), hand: 0.6, line: { text: 'They won’t ride clean.', from: 1, to: 6 } },
+      { beats: 4, take: 'rook', from: -0.8, cam: around(0, { turn: [2.5, 2.2], pitch: 0.06, dist: [4.4, 3.6], fov: 38, y: 0.15 }), hand: 0.6 },
+      { beats: 4, take: 'brick', from: -0.4, rate: [[0, 1], [2, 0.9], [4, 0.5]], cam: around(0, { turn: [2.3, 1.75], pitch: [-0.05, -0.16], dist: [4.8, 4], fov: 42 }), hand: 0.4 },
+      { beats: 6, take: 'foul', from: -4.82, cam: around(0, { turn: [0.5, 0.2], pitch: 0.2, dist: 5, fov: 56, z: 3 }), hand: 0.6 },
+      { beats: 4, take: 'foul', who: 10, from: -2.3, cam: around(10, { turn: [3.05, 3.3], pitch: 0.04, dist: [4.8, 5.4], fov: 40, x: [-0.7, -0.8], y: [0.2, 0.4] }), hand: 0.6 },
       { beats: 10, take: 'foul', hit: 4, rate: [[0, 1], [1, 0.3], [6, 0.24], [10, 0.4]], cam: around(0, { turn: [3.0, 3.3], pitch: 0.04, dist: [5.4, 6.4], fov: 46, y: [0.3, -0.5], x: [0, -1.1] }), hand: 0.2 },
     ],
   },
   {
-    id: 'gate', track: 'MESA', look: SUNSET, card: 'Neither should you.', hold: 6, shots: [
+    id: 'gate', track: 'MESA', look: SUNSET, hold: 2, shots: [
       { beats: 6, take: 'gate', from: -4.9, mood: 'idle', cam: around(0, { turn: [2.75, 2.95], pitch: 0.05, dist: [2.2, 1.6], fov: 30, y: 0.62 }), ear: 0.6 },
       { beats: 4, take: 'gate', from: -3.4, mood: 'idle', cam: around(0, { turn: 2.2, pitch: 0.08, dist: 6, fov: 34, x: [-3, 3], y: 0.3 }), ear: 0.3 },
       { beats: 2, take: 'gate', from: -2, mood: 'idle', cam: bolted(0, [0.5, 0.5, 1.5], [0, 0.34, 0.6], 34), ear: 0.6 },
