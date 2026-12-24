@@ -80,6 +80,8 @@ export function profileStrip(id: TrackId, w = 320, hgt = 46, reverse = false) {
   return wrap;
 }
 export const money = (n: number) => `$${Math.round(n).toLocaleString('en')}`;
-export const WEATHER: Record<WeatherId, string> = { CLEAR: 'Clear', MIST: 'Morning mist', WIND: 'Windy', CLOUD: 'Overcast', DUSK: 'Dusk', SUNSET: 'Sunset', NIGHT: 'Under lights', RAIN: 'Rain', STORM: 'Storm' };
+const WEATHER: Record<WeatherId, string> = { CLEAR: 'Clear', MIST: 'Morning mist', WIND: 'Windy', CLOUD: 'Overcast', DUSK: 'Dusk', SUNSET: 'Sunset', NIGHT: 'Under lights', RAIN: 'Rain', STORM: 'Storm' };
+/** Only Red Mesa has floodlights: a night on the trails is ridden by headlight. */
+export const weatherName = (w: WeatherId, track: TrackId) => (w === 'NIGHT' && track !== 'MESA' ? 'Night' : WEATHER[w]);
 /** Score in a grudge match. */
 export const ridersOff = (n: number) => `${n} rider${n === 1 ? '' : 's'} off`;

@@ -11,6 +11,7 @@ const RIDES = {
   storm: { event: 'PINE_STORM', ride: 'race', until: 'P.bike.proj.s > 1290 && P.bike.air > 0.25' },
   freestyle: { event: 'FREESTYLE', ride: 'tricks', until: 'r.time > 4 && P.bike.air > 0.62', cam: { turn: 2.0, pitch: -0.12, dist: 5, fov: 46, y: 0.2 } },
   grudge: { event: 'MESA_GRUDGE', ride: 'fight', until: 'r.knockoffs > 0' },
+  night: { event: 'PINE_RIDGE', weather: 'NIGHT', ride: 'race', until: 'r.time > 5.4' },
 };
 const MENUS = {
   menu: 'app.ui.home()',
