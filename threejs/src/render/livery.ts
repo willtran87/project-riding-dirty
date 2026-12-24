@@ -3,7 +3,7 @@ import { canvasTex, text } from './signs';
 import { SLOTS, type Slot } from './assets';
 
 export type DecalId = 'CLEAN' | 'STRIPES' | 'CHECKERS' | 'TOPO' | 'LIGHTNING';
-export type SponsorId = 'NONE' | 'DUSTLINE' | 'WILDBRUSH' | 'SUNDOWN';
+export type SponsorId = 'NONE' | 'DUSTLINE' | 'WILDBRUSH' | 'SUNDOWN' | 'IRONHIDE';
 
 export interface Livery {
   number: number;
@@ -26,6 +26,7 @@ export const SPONSOR_MARK: Record<SponsorId, { text: string; color: string }> = 
   DUSTLINE: { text: 'Dustline', color: '#ffb52d' },
   WILDBRUSH: { text: 'Wildbrush', color: '#7dd28f' },
   SUNDOWN: { text: 'Sundown', color: '#f3708e' },
+  IRONHIDE: { text: 'Ironhide', color: '#7fb0ff' },
 };
 
 export const luminance = (hex: string) => {

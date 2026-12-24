@@ -138,4 +138,12 @@ describe('kicking', () => {
     const go = (kick: boolean) => { const r = makeRace('MESA_QUALIFY'); ride(r, (_, c, t) => { c.kick = kick && Math.floor(t * 120) % 200 === 0; }, 60); return [r.player.prog, r.crashes]; };
     expect(go(true)).toEqual(go(false));
   });
+  it('settles an old grudge once they have knocked the player off', () => {
+    const { race, me, rival, step } = duel();
+    rival.feud = 2;
+    me.bike.wobble = 0.9;
+    rival.bike.startKick(-1);
+    for (let i = 0; i < 40 && !race.floored; i++) { me.bike.wobble = 0.9; step(); }
+    expect([race.floored, rival.got, rival.feud, race.angry(rival)]).toEqual([1, 1, 0, false]);
+  });
 });
