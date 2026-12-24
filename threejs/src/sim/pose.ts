@@ -46,7 +46,8 @@ export function capture(b: Bike, o: Pose, at = 0) {
 
 const ANGLES = [3, 4, 5];
 const SPINS = [9, 10];
-const STEPS = [17, 21, 22, 25, 27];
+/** Values that are one thing or another, never in between. */
+export const STEPS = [17, 21, 22, 25, 27];
 export function lerpPose(a: Pose, b: Pose, t: number, out: Pose, ai = 0, bi = 0) {
   // a respawn is a cut, not a slide across the map
   const jump = Math.abs(a[ai] - b[bi]) + Math.abs(a[ai + 2] - b[bi + 2]) > 6;

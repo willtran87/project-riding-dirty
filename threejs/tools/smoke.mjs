@@ -1,4 +1,4 @@
-// Opens the built game from dist/ the way a player would: loads it, starts a race, pauses, quits. Run `npm run build` first.
+// Opens the built game from dist/ the way a player would: starts the opening, skips it, starts a race, pauses, quits. Run `npm run build` first.
 import { chromium } from 'playwright';
 import { preview } from 'vite';
 const server = await preview({ preview: { port: 0, open: false }, logLevel: 'error' });
@@ -12,7 +12,14 @@ page.on('request', (r) => !/^(http:\/\/localhost|data:|blob:)/.test(r.url()) && 
 const button = (name) => page.getByRole('button', { name }).first();
 const step = async (what, f) => { const t = Date.now(); await f(); console.log(`${what} (${((Date.now() - t) / 1000).toFixed(1)} s)`); };
 try {
-  await step('menu is up', async () => { await page.goto(url); await button(/^Ride/).waitFor({ timeout: 60000 }); });
+  await step('opening plays', async () => {
+    await page.goto(url);
+    await button('Press any key').waitFor({ timeout: 60000 });
+    await page.keyboard.press('Enter');
+    // the black has lifted
+    await page.waitForFunction(() => document.querySelector('.film.on .f-black:not(.in)'), null, { timeout: 20000 });
+  });
+  await step('menu is up', async () => { await button('Skip').click({ timeout: 20000 }); await button(/^Ride/).waitFor({ timeout: 60000 }); });
   await step('race runs', async () => {
     await button(/^Ride/).click({ timeout: 20000 });
     await page.keyboard.down('KeyW');

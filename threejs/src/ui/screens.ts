@@ -24,6 +24,8 @@ export class Screens {
   private tabAt = 0;
   private open = false;
   private toastT = 0;
+  /** Set while a key press is all we are waiting for. */
+  private begin: (() => void) | null = null;
   private readonly toastEl = h('div.toast', { role: 'status' });
   private replayUi: { bar: HTMLInputElement; time: HTMLElement; who: HTMLElement; play: HTMLElement } | null = null;
 
@@ -71,6 +73,10 @@ export class Screens {
 
   /** Move focus towards the nearest control in a direction. True when a menu used the input. */
   nav(n: Nav): boolean {
+    if (this.begin) {
+      this.begin();
+      return true;
+    }
     if (!this.open) return false;
     const cur = document.activeElement as HTMLElement | null, range = cur instanceof HTMLInputElement && cur.type === 'range';
     if (n === 'back') {
@@ -136,6 +142,24 @@ export class Screens {
     this.loadBar = h('div');
     this.load.replaceChildren(h('div.ld', h('h1', title), h('p', tip), h('div.ldbar', this.loadBar)));
     this.load.hidden = false;
+  }
+  /** Everything is ready: turns the loading bar into a way in. */
+  pressStart() {
+    return new Promise<void>((go) => {
+      const b = this.btn(this.app.input.device === 'touch' ? 'Tap to start' : 'Press any key', () => undefined, { cls: 'primary' }), on = ['keydown', 'pointerdown'] as const;
+      const start = (e?: Event) => {
+        e?.preventDefault();
+        e?.stopPropagation();
+        on.forEach((k) => removeEventListener(k, start, true));
+        this.begin = null;
+        go();
+      };
+      this.begin = start;
+      this.load.querySelector('p')?.replaceChildren('Best with the sound on');
+      this.load.querySelector('.ldbar')?.replaceWith(b);
+      on.forEach((k) => addEventListener(k, start, true));
+      b.focus({ preventScroll: true });
+    });
   }
   progress(f: number) {
     if (this.loadBar) this.loadBar.style.transform = `scaleX(${Math.max(0.02, Math.min(1, f))})`;
@@ -459,6 +483,7 @@ export class Screens {
       pick('Race your best run', 'ghost', yes, 'Shows a ghost and a live gap');
       pick('Speed in', 'units', [['KMH', 'km/h'], ['MPH', 'mph']]);
       pick('Riding tips', 'hints', yes);
+      if (!app.session) body.append(h('div.opt', h('div', h('b', 'Opening film')), h('div.chips', this.btn('Watch it again', () => void app.opening(), { cls: 'chip' }))));
       const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, 'aria-label': 'Save file' }) as HTMLInputElement, here = () => this.settings(back, tab);
       file.onchange = () => {
         const f = file.files?.[0];

@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 const b = await chromium.launch({ headless: true, channel: 'chromium', args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
 const p = await b.newPage({ viewport: { width: 640, height: 400 } });
-await p.goto('http://localhost:5178/');
+await p.goto('http://localhost:5178/?menu');
 await p.waitForFunction(() => window.app?.state === 'MENU', null, { timeout: 60000 });
 const pose = await p.evaluate(async () => {
   const { BikeView } = await import('/src/render/bikeview.ts'), { POSE: P, POSE_N } = await import('/src/sim/pose.ts'), { RIDERS } = await import('/src/data/career.ts');
