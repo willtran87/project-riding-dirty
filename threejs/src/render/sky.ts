@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SunLight } from 'three/examples/jsm/lights/SunLight.js';
 import type { TrackId } from '../data/tracks';
+import { SunShadow } from './sunshadow';
 
 export type WeatherId = 'CLEAR' | 'MIST' | 'WIND' | 'CLOUD' | 'DUSK' | 'SUNSET' | 'NIGHT' | 'RAIN' | 'STORM';
 
@@ -114,6 +115,7 @@ export class Sky {
   readonly mesh: THREE.Mesh;
   readonly mat: THREE.ShaderMaterial;
   readonly sun = new SunLight(0xffffff, 4);
+  private readonly shadow: SunShadow;
   readonly sunDir = new THREE.Vector3(0, 1, 0);
   look!: Look;
   private env: THREE.WebGLRenderTarget | null = null;
@@ -132,6 +134,7 @@ export class Sky {
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 100;
     scene.add(this.mesh, this.sun);
+    this.sun.shadow = this.shadow = new SunShadow(renderer);
     this.sun.castShadow = true;
     this.sun.shadow.bias = -0.0001;
     this.sun.shadow.normalBias = 0.015;
@@ -139,18 +142,10 @@ export class Sky {
     scene.fog = new THREE.FogExp2(0xffffff, 0.001);
   }
 
-  /** Two cascades fitted to the view out to `far` metres. */
-  setShadow(size: number, far: number) {
-    const s = this.sun.shadow;
+  /** One or two shadow maps fitted to the view out to `far` metres. */
+  setShadow(size: number, far: number, maps: 1 | 2) {
     this.sun.castShadow = size > 0;
-    if (!size) return;
-    if (s.mapSize.x !== size) {
-      s.mapSize.set(size, size);
-      s.map?.dispose();
-      s.map = null;
-    }
-    s.camera.near = 1;
-    s.camera.far = far;
+    if (size) this.shadow.setup(size, far, maps);
   }
 
   apply(l: Look, rebuildEnv = true) {
@@ -195,15 +190,16 @@ export class Sky {
     this.env = next;
   }
 
-  update(time: number) {
+  update(time: number, cam: THREE.PerspectiveCamera) {
     this.mat.uniforms.uTime.value = time;
+    this.shadow.request(cam, this.sunDir);
   }
 
   dispose() {
     this.env?.dispose();
     this.pm.dispose();
     this.scene.remove(this.mesh, this.sun);
-    this.sun.shadow.map?.dispose();
+    this.shadow.dispose();
     this.mat.dispose();
   }
 }

@@ -80,6 +80,7 @@ export class Session {
       v.mood = 'ride';
       v.dirt = 0.06;
       v.lodDist = 20 * stage.quality.lod;
+      v.shadowDist = stage.quality.shadowRider;
       v.setDirtColour(dirt);
       v.root.visible = true;
       this.views.push(v);
