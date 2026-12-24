@@ -41,10 +41,10 @@ export function standIns(a2c: boolean) {
   add(new THREE.Mesh(model, solidMaterial({ map: blank })));
   add(new THREE.Mesh(model, solidMaterial({ rock: tex })), false);
   for (const ghost of [false, true]) {
-    const paint = bikeMaterial({} as Livery, blank, ghost).m, rider = new THREE.SkinnedMesh(model, paint);
-    rider.bind(new THREE.Skeleton([new THREE.Bone()]));
-    add(new THREE.Mesh(model, paint), !ghost);
-    add(rider, !ghost);
+    // bikes and riders alike
+    const m = new THREE.SkinnedMesh(model, bikeMaterial({} as Livery, blank, ghost).m);
+    m.bind(new THREE.Skeleton([new THREE.Bone()]));
+    add(m, !ghost);
   }
   return g;
 }

@@ -255,6 +255,8 @@ input[type='range']::-moz-range-thumb { width: 1.1em; height: 1.5em; border: 0; 
 .h-place b { display: block; font-size: 3.7em; font-weight: 900; font-stretch: 78%; line-height: 0.88; letter-spacing: -0.03em; }
 .h-place span { font-weight: 700; font-size: 0.95em; }
 .h-place.lead { background: var(--red); color: #fff; }
+.h-place.doomed { animation: doomed 1s ease-in-out infinite alternate; }
+@keyframes doomed { from { background: var(--plate); color: var(--ink); } to { background: #ff9a8c; color: var(--ink); } }
 .h-place.up { animation: up 0.45s; }
 .h-place.down { animation: down 0.45s; }
 @keyframes up { 30% { transform: translateY(-0.6em) scale(1.12); } }
@@ -270,6 +272,11 @@ input[type='range']::-moz-range-thumb { width: 1.1em; height: 1.5em; border: 0; 
 .h-clock { font-size: 2.9em; font-weight: 850; font-stretch: 82%; line-height: 1; letter-spacing: -0.01em; }
 .h-clock.hot { color: var(--flag); }
 .h-lap { font-size: 1.25em; font-weight: 750; }
+.h-goal { display: none; justify-content: flex-end; align-items: center; gap: 0.4em; font-size: 1.05em; font-weight: 700; }
+.aim .h-goal { display: flex; }
+.h-goal .medal { width: 0.95em; height: 1.05em; }
+.h-goal.bad { width: fit-content; margin: 0.2em 0 0 auto; padding: 0.12em 0.6em; background: var(--red); color: #fff; }
+.h-goal.bad .medal { display: none; }
 .h-delta { font-size: 1.3em; font-weight: 800; min-height: 1.2em; }
 .h-delta.fast { color: #6fe8a4; }
 .h-delta.slow { color: #ff9a8c; }
@@ -334,6 +341,18 @@ input[type='range']::-moz-range-thumb { width: 1.1em; height: 1.5em; border: 0; 
 .h-arrow div { width: 2.6em; height: 2.9em; margin: 0 auto 0.25em; background: var(--flag); clip-path: polygon(50% 0, 100% 100%, 50% 74%, 0 100%); }
 .h-hint { left: 50%; bottom: 11vh; transform: translateX(-50%); background: rgba(18, 25, 34, 0.84); padding: 0.55em 1.1em; font-weight: 600; font-size: 1.08em; visibility: hidden; max-width: min(48em, 62vw); text-align: center; }
 .h-hint.in { visibility: visible; }
+/* before the gate drops there is nothing to measure yet: say what the race is instead */
+.h-title { left: var(--pad); top: var(--pad); opacity: 0; transition: opacity 0.3s; text-shadow: 0 2px 0 rgba(18, 25, 34, 0.5), 0 0 0.9em rgba(18, 25, 34, 0.6); }
+.h-title b { display: block; font-size: 3.4em; font-weight: 900; font-stretch: 125%; font-style: italic; line-height: 1; letter-spacing: -0.02em; }
+.h-title span { font-size: 1.25em; font-weight: 700; }
+.h-tl, .h-tr, .h-br { transition: opacity 0.3s; }
+.pre .h-title { opacity: 1; }
+.pre .h-tl, .pre .h-tr, .pre .h-br { opacity: 0; }
+/* labels that ride along with other riders */
+.h-tag { position: absolute; left: 0; top: 0; visibility: hidden; white-space: nowrap; font-weight: 800; will-change: transform; }
+.h-tag.in { visibility: visible; }
+kbd.h-tag { font-size: 1.25em; }
+.h-tag.mad { background: var(--red); color: #fff; padding: 0.1em 0.6em 0.45em; line-height: 1.25; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 0.35em), calc(50% + 0.4em) calc(100% - 0.35em), 50% 100%, calc(50% - 0.4em) calc(100% - 0.35em), 0 calc(100% - 0.35em)); }
 
 /* ---------------------------------------------------------------- touch */
 .touch { inset: 0; }
@@ -359,8 +378,14 @@ input[type='range']::-moz-range-thumb { width: 1.1em; height: 1.5em; border: 0; 
 @media (pointer: coarse) {
   .h-map { bottom: auto; top: 7.6em; width: 96px; height: 96px; }
   .h-br { bottom: auto; top: 6.4em; width: 9.5em; }
+  .aim .h-br { top: 7.8em; }
   .h-speed b { font-size: 3em; }
   .h-hint { bottom: auto; top: 26vh; }
+  /* clear of the two-line sign shown at the gate, and of the pause buttons */
+  .pre .h-hint { top: 33vh; }
+  .h-title { max-width: calc(50vw - 62px - var(--pad)); }
+  .h-title b { font-size: 2em; }
+  .h-title span { font-size: 1em; }
   .board { top: 15vh; }
   .board b { font-size: 1.6em; }
   .h-trick { top: 34vh; }
@@ -372,7 +397,8 @@ input[type='range']::-moz-range-thumb { width: 1.1em; height: 1.5em; border: 0; 
   .t-pause { left: 1.2em; }
   .t-reset { left: calc(1.2em + 54px); }
   .t-stick { left: 38%; }
-  .h-hint { top: 36vh; }
+  .h-hint, .pre .h-hint { top: 36vh; }
+  .h-title { max-width: none; }
 }
 
 /* ---------------------------------------------------------------- narrow */

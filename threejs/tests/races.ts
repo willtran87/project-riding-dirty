@@ -34,6 +34,26 @@ export function raceSuite(track: TrackId) {
       expect(Math.min(...rows.map((r) => r.time!))).toBeGreaterThan(40);
       expect(race.crashes).toBeLessThanOrEqual(3);
     });
+    const big = { QUARRY: 1706, MESA: 566, PINE: null }[track];
+    if (big !== null)
+      it('has no jump that floors the field when it is ridden backwards', () => {
+        let falls = 0;
+        for (const seed of [1, 2]) {
+          const race = makeRace(customEvent(fixCustom({ track, reverse: true, rivals: 11, laps: 1 })), { seed }), down = new Set<string>(), step = race.step.bind(race);
+          race.step = (c) => {
+            step(c);
+            for (const e of race.entrants) {
+              if (e.bike.crashed <= 0) down.delete(e.id);
+              else if (!down.has(e.id)) {
+                down.add(e.id);
+                if (Math.abs(e.bike.proj.s - big) < 45) falls++;
+              }
+            }
+          };
+          ride(race);
+        }
+        expect(falls).toBeLessThanOrEqual(2);
+      });
   });
 
   describe(`${track} rules`, () => {

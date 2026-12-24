@@ -64,7 +64,7 @@ export const LESSONS: LessonDef[] = [
   { id: 'AIR', name: 'Air control', track: 'QUARRY', s0: 900, s1: 2000, goal: 'compose', count: 2, times: [25, 40, 60], brief: 'Use Flow in the air twice to settle the bike.', steps: ['Press Flow while airborne to compose', 'It levels the bike and softens the landing', 'Lean forward with a steer at the lip to scrub'] },
   { id: 'RECOVER', name: 'Saving it', track: 'PINE', s0: 730, s1: 900, goal: 'dab', count: 2, times: [12, 18, 30], brief: 'Slow right down and dab a foot, twice.', steps: ['Brake to walking pace', 'Press Technique to dab and push off', 'A dab clears any wobble'] },
   { id: 'PASSING', name: 'Racecraft', track: 'MESA', s0: 36, s1: 1250, goal: 'pass', count: 3, times: [38, 48, 58], rivals: 5, brief: 'Pass three riders before the lap ends.', steps: ['Tuck in behind for a draft', 'Pull out late and brake inside', 'Contact makes both bikes wobble'] },
-  { id: 'KICKING', name: 'Riding dirty', track: 'MESA', s0: 36, s1: 1250, goal: 'knock', count: 2, times: [30, 50, 80], rivals: 3, brief: 'Kick two riders off their bikes.', steps: ['Pull up level with a rider, or ease off and let one come to you', '{kick} when you are side by side', 'Kick again within three seconds to finish the job', 'Anyone sliding, wobbling or in the air goes down in one'] },
+  { id: 'KICKING', name: 'Riding dirty', track: 'MESA', s0: 36, s1: 1250, goal: 'knock', count: 2, times: [30, 50, 90], rivals: 3, brief: 'Kick two riders off their bikes.', steps: ['Pull up level with a rider, or ease off and let one come to you', '{kick} when you are side by side', 'Kick again within three seconds to finish the job', 'Anyone sliding, wobbling or in the air goes down in one'] },
 ];
 
 export const EVENTS: EventDef[] = [

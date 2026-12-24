@@ -6,11 +6,9 @@ import type { App } from '../game/app';
 import { buy, lockReason, medalCount, nextEvent, recordFor, startTour, TOUR_REP, TOUR_ROUNDS } from '../game/career';
 import { ACTIONS, DEFAULT_BINDS, keyName, type Nav } from '../game/input';
 import { readSave, type Backup, type Settings } from '../game/save';
-import type { WeatherId } from '../render/sky';
 import { angryIn } from '../sim/race';
-import { clear, courseOf, h, money, profileStrip, ridersOff, trackMap } from './dom';
+import { clear, courseOf, h, money, profileStrip, ridersOff, trackMap, weatherName } from './dom';
 
-const WEATHER: Record<WeatherId, string> = { CLEAR: 'Clear', MIST: 'Morning mist', WIND: 'Windy', CLOUD: 'Overcast', DUSK: 'Dusk', SUNSET: 'Sunset', NIGHT: 'Under lights', RAIN: 'Rain', STORM: 'Storm' };
 const MEDAL = ['No medal', 'Bronze', 'Silver', 'Gold'];
 const FORMAT: Record<EventDef['format'], string> = { RACE: 'Race', PRACTICE: 'Practice', QUALIFY: 'Qualifying', HEAT: 'Heat race', LCQ: 'Qualifier', MAIN: 'Main event', ELIMINATION: 'Elimination', RIVAL: 'Head to head', ENDURANCE: 'Endurance', CLIMB: 'Time trial', LESSON: 'Lesson', TAKEDOWN: 'Grudge match', FREESTYLE: 'Freestyle', SALVAGE: 'Search' };
 
@@ -226,7 +224,7 @@ export class Screens {
       row('Direction', 'reverse', [[false, 'Normal'], [true, 'Backwards']]);
       row('Laps', 'laps', can.laps.map((n) => [n, String(n)]));
       row('Rivals', 'rivals', can.rivals.map((n) => [n, n ? String(n) : 'None']));
-      row('Weather', 'weather', [...CUSTOM_WEATHER, ...(can.changing ? (['CHANGING'] as const) : [])].map((w) => [w, w === 'CHANGING' ? 'Changes every lap' : WEATHER[w]]));
+      row('Weather', 'weather', [...CUSTOM_WEATHER, ...(can.changing ? (['CHANGING'] as const) : [])].map((w) => [w, w === 'CHANGING' ? 'Changes every lap' : weatherName(w, c.track)]));
       const e = customEvent(p.custom);
       this.detail(detail, e, () => void app.start(e));
       body.scrollTop = y;
@@ -268,7 +266,7 @@ export class Screens {
     const km = L ? L.s1 - L.s0 : c.closed ? c.length * e.laps : c.finishS - c.startS;
     const facts: [string, string][] = [
       ['Where', TRACKS[e.track].name], e.duration ? ['Time', `${e.duration} seconds`] : ['Distance', `${(km / 1000).toFixed(1)} km${c.closed && !L ? `, ${e.laps} lap${e.laps > 1 ? 's' : ''}` : ''}`], ['Field', e.rivals ? `${e.rivals + 1} riders` : 'Alone'],
-      ['Weather', wx.length > 1 ? 'Changes every lap' : WEATHER[wx[0]]], ['Prize', e.custom ? money(e.cash) : `${money(e.cash)}, ${e.repGain} rep`],
+      ['Weather', wx.length > 1 ? 'Changes every lap' : weatherName(wx[0], e.track)], ['Prize', e.custom ? money(e.cash) : `${money(e.cash)}, ${e.repGain} rep`],
     ];
     const angry = angryIn(e, p.feuds);
     if (angry.length) facts.push(['After you', angry.length > 3 ? `${angry.length} riders you kicked off` : angry.map((r) => r.name.split(' ')[1]).join(', ')]);
@@ -301,7 +299,7 @@ export class Screens {
     const body = h('div.rounds'), locked = p.rep < TOUR_REP;
     const draw = () => body.replaceChildren(...TOUR_ROUNDS.map((id, i) => {
       const e = findEvent(id)!;
-      return h(`div${i < n ? '' : '.off'}`, trackMap(e.track, 200, 120), h('b', e.name), h('span', Array.isArray(e.weather) ? 'Changing weather' : WEATHER[e.weather]));
+      return h(`div${i < n ? '' : '.off'}`, trackMap(e.track, 200, 120), h('b', e.name), h('span', Array.isArray(e.weather) ? 'Changing weather' : weatherName(e.weather, e.track)));
     }));
     draw();
     const opts = [2, 3, 4, 5].map((k) => this.btn(`${k} rounds`, () => {

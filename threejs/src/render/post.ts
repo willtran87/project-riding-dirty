@@ -7,6 +7,12 @@ export type QualityId = 'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA';
 export interface Quality {
   shadow: number;
   shadowFar: number;
+  /** Two maps keep close shadows sharp while others reach far. One is cheaper. */
+  shadowMaps: 1 | 2;
+  /** Things with a smaller outline than this (square metres) throw no shadow. */
+  shadowMin: number;
+  /** Riders further off than this (metres) throw no shadow. */
+  shadowRider: number;
   msaa: number;
   ao: 0 | 1 | 2;
   scale: number;
@@ -17,10 +23,10 @@ export interface Quality {
   lod: number;
 }
 export const QUALITY: Record<QualityId, Quality> = {
-  LOW: { shadow: 1024, shadowFar: 90, msaa: 0, ao: 0, scale: 0.8, grass: 0.35, range: 230, particles: 0.45, crowd: 0.4, lod: 0.7 },
-  MEDIUM: { shadow: 2048, shadowFar: 130, msaa: 0, ao: 0, scale: 1, grass: 0.65, range: 320, particles: 0.7, crowd: 0.7, lod: 0.85 },
-  HIGH: { shadow: 2048, shadowFar: 170, msaa: 4, ao: 1, scale: 1, grass: 1, range: 440, particles: 1, crowd: 1, lod: 1 },
-  ULTRA: { shadow: 4096, shadowFar: 230, msaa: 4, ao: 2, scale: 1.25, grass: 1.25, range: 640, particles: 1.3, crowd: 1, lod: 1.4 },
+  LOW: { shadow: 1536, shadowFar: 45, shadowMaps: 1, shadowMin: 4.5, shadowRider: 28, msaa: 0, ao: 0, scale: 0.8, grass: 0.35, range: 230, particles: 0.45, crowd: 0.4, lod: 0.7 },
+  MEDIUM: { shadow: 2048, shadowFar: 130, shadowMaps: 2, shadowMin: 0, shadowRider: Infinity, msaa: 0, ao: 0, scale: 1, grass: 0.65, range: 320, particles: 0.7, crowd: 0.7, lod: 0.85 },
+  HIGH: { shadow: 2048, shadowFar: 170, shadowMaps: 2, shadowMin: 0, shadowRider: Infinity, msaa: 4, ao: 1, scale: 1, grass: 1, range: 440, particles: 1, crowd: 1, lod: 1 },
+  ULTRA: { shadow: 4096, shadowFar: 230, shadowMaps: 2, shadowMin: 0, shadowRider: Infinity, msaa: 4, ao: 2, scale: 1.25, grass: 1.25, range: 640, particles: 1.3, crowd: 1, lod: 1.4 },
 };
 
 /** Radial streaking toward the edges at speed. Skips itself when idle. */

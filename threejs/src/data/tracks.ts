@@ -61,7 +61,7 @@ export const TRACKS: Record<TrackId, TrackDef> = {
       { type: 'drop', s: 1345, h: 1.6, run: 12 },
       { type: 'whoops', s: 1500, n: 8, h: 0.48 },
       { type: 'table', s: 1550, h: 2.0, top: 17 },
-      { type: 'double', s: 1706, h: 2.6, gap: 29, bump: 1.2 },
+      { type: 'double', s: 1706, h: 2.6, gap: 24, bump: 1.2 },
       { type: 'rollers', s: 1904, n: 3, gap: 12, h: 1.1 },
       { type: 'table', s: 1960, h: 2.6, top: 23 },
       { type: 'double', s: 2172, h: 1.7, gap: 21 },
@@ -153,7 +153,7 @@ export const TRACKS: Record<TrackId, TrackDef> = {
     features: [
       { type: 'table', s: 102, h: 2.2, top: 22 },
       { type: 'double', s: 328, h: 2.4, gap: 25 },
-      { type: 'double', s: 566, h: 2.9, gap: 28, bump: 1.3 },
+      { type: 'double', s: 566, h: 2.9, gap: 24, bump: 1.3 },
       { type: 'rollers', s: 632, n: 3, gap: 11, h: 1.0 },
       { type: 'whoops', s: 830, n: 12, h: 0.55 },
       { type: 'table', s: 1066, h: 1.9, top: 11 },
