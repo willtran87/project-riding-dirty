@@ -16,7 +16,8 @@ Then open <http://localhost:5178/>.
 | `npm run build` | Type-checks and writes the game to `dist/`. Paths are relative, so it can be hosted from any folder. |
 | `npm run preview` | Serves `dist/` on <http://localhost:5179/> |
 | `npm test` | Headless rules, physics, lesson and save tests (about 35 s) |
-| `npm run smoke` | Opens the built game in a browser, starts a race, pauses and quits. Run `npm run build` first. |
+| `npm run smoke` | Opens the built game in a browser, starts and skips the opening film, starts a race, pauses and quits. Run `npm run build` first. |
+| `npm run film` | Records the riding in the opening film again. Needed after changing a track or how bikes ride. |
 | `npm run assets` | Rebuilds the models with Blender 5. Only needed after changing `blender/`. Add names to build only some, such as `npm run assets -- props people`. |
 
 `npm run smoke` needs a browser once: `npx playwright install chromium`.
@@ -73,6 +74,7 @@ Custom race on the menu sets the track, kind, direction, laps, rivals and weathe
 | `src/audio` | Engine, crowd, effects and music, all synthesised in the browser |
 | `src/game` | Career, saves, input, the race session and the paddock menu scene |
 | `src/ui` | Menus, HUD and touch controls |
+| `src/film` | The opening film: its shots, cameras and recorded riding |
 | `src/data` | Tracks, events, lessons, riders, bikes, parts and prices |
 | `blender` | Python scripts that model everything in `public/models` and paint the shared surface textures. Blender exports to `blender/out` (not in git) and `tools/pack_models.mjs` shrinks that into the files the game downloads. |
 | `tools` | Development helpers |
@@ -86,6 +88,19 @@ Handy while tuning (`npm run dev` must be running for the first four):
 - `tools/raceall.ts` runs every event headless. `tools/keysim.ts` rides like a person on a keyboard, for checking difficulty. Bundle either with `npx esbuild tools/keysim.ts --bundle --platform=node --format=esm --outfile=.shots/keysim.mjs`, then run it with `node`.
 - `node tools/loadtime.mjs` times a first visit, a second visit and a race on each track. Add `--profile` to see what the page was busy with.
 - Add `?shaders` to the address while editing shaders, or mistakes in them are not reported.
+
+## The opening film
+
+A new rider sees it once, after pressing a key (browsers keep the sound off until then). Any confirm or back button, or *Skip*, ends it. Settings, Riding plays it again. It does not play by itself for riders who have turned movement off, and `?menu` in the address goes straight to the menu, which is what the tools here use.
+
+Nothing in it is video. `npm run film` rides real races headless and keeps the good moments (`tools/film.ts`, 340 KB in `public/film/opening.bin`), and the game draws them live with the player's own bike, number and colours.
+
+- `src/film/script.ts` is the film: four acts, each a list of shots with a length in beats, a take, a speed and a camera. Start here to change anything.
+- `src/film/camera.ts` has the kinds of camera: `around` a rider, `trackside`, `bolted` to the bike and `against` the sun.
+- `src/audio/score.ts` is the music. Its hits are written on the same beats as the cuts, so move both together.
+- `src/film/opening.ts` plays it all, in time with the audio clock.
+
+`tests/film.test.ts` fails when a track has changed under the recorded riding or a shot runs past the end of its take. Run `npm run film` to record it again.
 
 ## Loading
 

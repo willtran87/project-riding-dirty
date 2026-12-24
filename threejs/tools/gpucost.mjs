@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 const [ev = 'PINE_RIDGE', q = 'HIGH', size = '1920x1080'] = process.argv.slice(2), [w, h] = size.split('x').map(Number);
 const b = await chromium.launch({ headless: true, channel: 'chromium', args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const p = await b.newPage({ viewport: { width: w, height: h } });
-await p.goto('http://localhost:5178/'); await p.waitForFunction(() => window.app?.state === 'MENU', null, { timeout: 60000 });
+await p.goto('http://localhost:5178/?menu'); await p.waitForFunction(() => window.app?.state === 'MENU', null, { timeout: 60000 });
 await p.evaluate(async ([ev, q]) => { app.profile.settings.quality = q; app.setQuality(); const m = await import('/src/data/events.ts'); await app.start(m.findEvent(ev)); app.session.race.opt.autopilot = true; }, [ev, q]);
 await p.waitForTimeout(8000);
 console.log(ev, q, size, await p.evaluate(async () => {

@@ -2,11 +2,13 @@ import { GameAudio } from '../audio/audio';
 import { buildSpec } from '../data/career';
 import { findEvent, type EventDef } from '../data/events';
 import { TRACKS, type TrackId } from '../data/tracks';
+import type { Opening } from '../film/opening';
 import type { BikeView } from '../render/bikeview';
 import type { QualityId } from '../render/post';
 import { lookFor, sunOf, type Look, type WeatherId } from '../render/sky';
 import { Stage } from '../render/stage';
 import { Hud } from '../ui/hud';
+import { FilmUi } from '../ui/film';
 import { Screens } from '../ui/screens';
 import { WorldLoader, type World } from '../world/loader';
 import { nextEvent, scoreTour, settle, type Outcome } from './career';
@@ -15,7 +17,9 @@ import { Paddock } from './paddock';
 import { ASSIST, defaultProfile, packSave, restoreSave, saveGhost, saveProfile, wipe, type Backup, type Profile } from './save';
 import { Session } from './session';
 
-export type State = 'BOOT' | 'MENU' | 'LOADING' | 'RACE' | 'RESULT' | 'REPLAY' | 'PHOTO';
+export type State = 'BOOT' | 'FILM' | 'MENU' | 'LOADING' | 'RACE' | 'RESULT' | 'REPLAY' | 'PHOTO';
+/** Remembered with the riding tips a player has already had. */
+const SEEN = 'opening';
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 /** Evening light without floodlights, so the first daytime race reuses every shader. */
 const menuLook = (t: TrackId): Look => ({ ...lookFor(t, 'DUSK'), lamps: 0, envI: 0.95, exposure: 1.18 });
@@ -29,6 +33,7 @@ export class App {
   state: State = 'BOOT';
   session: Session | null = null;
   paddock: Paddock | null = null;
+  film: Opening | null = null;
   outcome: Outcome | null = null;
   tourResult: ReturnType<typeof scoreTour> | null = null;
   inTour = false;
@@ -41,9 +46,10 @@ export class App {
   private stamp = 0;
   private gpu = '';
 
-  constructor(canvas: HTMLCanvasElement, root: HTMLElement, public profile: Profile, private readonly loader: WorldLoader) {
+  constructor(canvas: HTMLCanvasElement, private readonly root: HTMLElement, public profile: Profile, private readonly loader: WorldLoader) {
     const first = nextEvent(this.profile).track;
-    void this.loader.ground(first, sunOf(menuLook(first)));
+    if (this.openingDue) void import('../film/script').then(({ ACTS: [a] }) => this.loader.ground(a.track, sunOf(a.look)));
+    else void this.loader.ground(first, sunOf(menuLook(first)));
     this.stage = new Stage(canvas, (gpu) => {
       this.gpu = gpu;
       return this.quality();
@@ -51,13 +57,18 @@ export class App {
     this.hud = new Hud(root, this.input);
     this.ui = new Screens(root, this);
     this.input.onAction = (a) => {
+      if (this.state === 'FILM' && (a === 'pause' || a === 'preload')) this.film?.skip();
       if (this.state !== 'RACE' || !this.session) return;
       if (a === 'pause') this.pause();
       if (this.session.paused) return;
       if (a === 'reset') this.session.race.reset();
       if (a === 'camera') this.session.nextCamera();
     };
-    this.input.onNav = (n) => this.ui.nav(n);
+    this.input.onNav = (n) => {
+      if (this.state !== 'FILM') return this.ui.nav(n);
+      if (n === 'ok' || n === 'back') this.film?.skip();
+      return true;
+    };
     this.input.onDevice = () => {
       this.hud.device();
       this.ui.device();
@@ -65,6 +76,7 @@ export class App {
     for (const e of ['pointerdown', 'keydown'] as const) addEventListener(e, () => this.audio.unlock(), { capture: true });
     addEventListener('visibilitychange', () => {
       if (document.hidden && this.state === 'RACE' && !this.session?.paused) this.pause();
+      if (this.film) this.audio.hold(document.hidden);
     });
     addEventListener('beforeunload', () => this.save());
     this.apply();
@@ -107,7 +119,54 @@ export class App {
     this.ui.loading('Riding Dirty', 'Fuelling up');
     this.frameLoop();
     await this.stage.init((f) => this.ui.progress(f * 0.4));
-    await this.toMenu(true, 0.4);
+    if (this.openingDue) await this.opening(true);
+    else await this.toMenu(true, 0.4);
+  }
+
+  // ------------------------------------------------------------------ opening
+  /** Once for every rider, unless they asked for less movement. `?menu` goes straight to the menu, for the tools. */
+  private get openingDue() {
+    const p = this.profile;
+    return !p.hintsSeen.includes(SEEN) && p.settings.motion && !new URLSearchParams(location.search).has('menu');
+  }
+  /** The opening film, then the menu. `boot` waits for a key first: browsers keep the sound off until there is one. */
+  async opening(boot = false) {
+    const n = ++this.stamp, p = this.profile;
+    this.endSession();
+    this.paddock?.dispose();
+    this.paddock = null;
+    this.state = 'LOADING';
+    if (!boot) this.ui.loading('Opening', 'Best with the sound on');
+    let screen: FilmUi | null = null, shown = false;
+    try {
+      const { Opening: Film } = await import('../film/opening');
+      const film = (this.film = new Film({
+        stage: this.stage, audio: this.audio, profile: p, riders: this.riders,
+        scene: async (track, look) => {
+          await this.enter(track, look, 'FILM', boot && !screen ? 0.4 : 0, false, true);
+          await this.warm();
+          return this.world!;
+        },
+        ahead: (track, look) => void this.loader.ground(track, sunOf(look)),
+      }, (screen = new FilmUi(this.root, () => film.skip()))));
+      await film.load();
+      if (boot) await this.ui.pressStart();
+      if (n !== this.stamp) return;
+      if (!p.hintsSeen.includes(SEEN)) p.hintsSeen.push(SEEN);
+      this.save();
+      this.state = 'FILM';
+      const played = film.play();
+      this.ui.close();
+      await played;
+      shown = true;
+    } catch (e) {
+      // the game matters more than its trailer
+      console.warn('The opening stopped:', e);
+    }
+    this.film = null;
+    await this.toMenu(!shown);
+    this.audio.reprise();
+    await screen?.handOver(document.querySelector('.home .wordmark'));
   }
 
   /** The first look an event is ridden in, and whether its floodlights are needed. */
@@ -117,10 +176,10 @@ export class App {
   }
 
   /** Swap the scene. The ground arrives from the helpers while shaders compile; `warm` waits for both. */
-  private async enter(track: TrackId, weather: WeatherId | 'MENU', from: number, lamps = false, force = false) {
-    const key = `${track}/${weather}/${lamps}/${this.stage.qualityId}`;
+  private async enter(track: TrackId, look: Look, name: WeatherId | 'MENU' | 'FILM', from: number, lamps = false, force = false) {
+    const key = `${track}/${name}/${lamps}/${this.stage.qualityId}`;
     if (key === this.weather && !force) return;
-    const look = weather === 'MENU' ? menuLook(track) : lookFor(track, weather), sun = sunOf(look);
+    const sun = sunOf(look);
     const at = (f: number) => this.ui.progress(from + (1 - from) * f), id = WorldLoader.groundKey(track, sun);
     this.loader.onProgress = (k, f) => (k === track ? at(f * 0.35) : k === id ? at(0.4 + f * 0.45) : undefined);
     const land = this.loader.world(track), ground = this.loader.ground(track, sun);
@@ -163,7 +222,7 @@ export class App {
       this.state = 'LOADING';
       this.ui.loading(from ? 'Riding Dirty' : TRACKS[track].name, from ? 'Fuelling up' : 'Setting up the paddock');
       await tick();
-      await this.enter(track, 'MENU', from, false, true);
+      await this.enter(track, menuLook(track), 'MENU', from, false, true);
     }
     if (n !== this.stamp) return;
     this.paddock = new Paddock(this.stage, this.world!, this.profile, this.riders);
@@ -194,7 +253,7 @@ export class App {
     if (!quick) {
       this.ui.loading(ev.name, ev.tip);
       await tick();
-      await this.enter(ev.track, first, 0, lamps);
+      await this.enter(ev.track, lookFor(ev.track, first), first, 0, lamps);
       if (n !== this.stamp) return;
     } else if (many) this.stage.setLook(lookFor(ev.track, first));
     this.begin(ev);
@@ -366,6 +425,9 @@ export class App {
         this.session.frame(dt);
         if (this.state === 'RACE' && !this.session.paused) this.stage.adapt(dt);
         if (this.state === 'REPLAY') this.ui.replayTick();
+      } else if (this.state === 'FILM') {
+        this.film?.frame(dt);
+        this.stage.adapt(dt);
       } else if (this.state === 'MENU' && this.paddock) this.paddock.frame(dt, this.profile.settings.motion);
     };
     requestAnimationFrame(step);

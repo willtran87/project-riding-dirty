@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "smoke": "node tools/smoke.mjs",
+    "film": "esbuild tools/film.ts --bundle --platform=node --format=esm --log-level=error --outfile=.shots/film.mjs && node .shots/film.mjs",
     "assets": "python tools/build_assets.py"
   },
   "devDependencies": {

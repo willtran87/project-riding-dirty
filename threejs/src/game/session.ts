@@ -3,22 +3,20 @@ import type { GameAudio, Listen } from '../audio/audio';
 import { damp, lerp, sat, smooth } from '../core/math';
 import { BikeView } from '../render/bikeview';
 import { CAM_MODES, CameraRig, type CamMode } from '../render/camera';
+import { Dirt } from '../render/dirt';
 import { solidMaterial } from '../render/flora';
 import { lookFor, type Look } from '../render/sky';
 import type { Stage } from '../render/stage';
 import type { World } from '../world/loader';
-import { COM_H } from '../sim/bike';
 import { encodeGhost, Ghost, SPLIT, type GhostData } from '../sim/ghost';
 import { lerpPose, POSE as P, POSE_N, Recorder, SURFACES, type Pose } from '../sim/pose';
 import { Race, STEP, type RaceOptions } from '../sim/race';
-import { SURFACE } from '../world/course';
 import type { Input } from './input';
 import { loadGhost, playerLivery, type Profile } from './save';
 import type { Hud } from '../ui/hud';
 
 export type Mode = 'LIVE' | 'REPLAY' | 'PHOTO';
-const V1 = new THREE.Vector3(), V2 = new THREE.Vector3(), V3 = new THREE.Vector3(), C1 = new THREE.Color();
-const TINT: Partial<Record<(typeof SURFACES)[number], number>> = { SAND: 0xd8b27a, MUD: 0x3d2b1c, GRASS: 0x6d6238, GRAVEL: 0x8d8478, ROCK: 0x8d8478 };
+const V1 = new THREE.Vector3(), V2 = new THREE.Vector3(), V3 = new THREE.Vector3();
 
 /** Events with nothing to race a ghost along. */
 const NO_GHOST = ['LESSON', 'FREESTYLE', 'SALVAGE', 'ELIMINATION', 'TAKEDOWN'];
@@ -62,10 +60,12 @@ export class Session {
   private readonly crates: THREE.Object3D[] = [];
   private readonly focusV = new THREE.Vector3();
   private readonly mats: THREE.Material[] = [];
+  private readonly dirt: Dirt;
 
   constructor(readonly stage: Stage, readonly world: World, readonly profile: Profile, readonly input: Input, readonly audio: GameAudio, readonly hud: Hud, opt: RaceOptions, cache: Map<string, BikeView>) {
     this.race = new Race(opt, world.course, world.terrain, world.scenery.colliders);
     this.rig = new CameraRig(stage.camera);
+    this.dirt = new Dirt(stage, world);
     this.applySettings();
     this.looks = this.race.weathers.map((w) => lookFor(world.id, w));
     this.rec = new Recorder(this.race.entrants.length);
@@ -236,9 +236,7 @@ export class Session {
           const near = me_ ? 1 : 1 - sat(Math.hypot(p[P.X] - this.shown[0][P.X], p[P.Z] - this.shown[0][P.Z]) / 28);
           if (near <= 0) break;
           a.kick(near * (me_ ? 1 : 0.5), e.down);
-          // dust off their gear where the boot lands
-          V1.set(lerp(p[P.X], q[P.X], 0.35), p[P.Y] + 0.32, lerp(p[P.Z], q[P.Z], 0.35));
-          this.stage.fx.burst(V1, e.down ? 0.4 : 0.22, this.tintFor(p, this.tint), 0.75);
+          this.dirt.boot(q, p, e.down);
           if (!me_) break;
           if (e.down) a.excite(0.4);
           rig.shake(e.to === me ? 0.55 : 0.22);
@@ -382,16 +380,6 @@ export class Session {
     }
   }
 
-  private tintFor(p: Pose, out: THREE.Color) {
-    const t = TINT[SURFACES[p[P.SURF]]];
-    out.copy(this.stage.view!.dirt);
-    return t === undefined ? out : out.lerp(C1.set(t), 0.75);
-  }
-  private readonly tint = new THREE.Color();
-  private get dry() {
-    return 1 - this.stage.sky.look.wet;
-  }
-
   private dirtFx(i: number, p: Pose, dt: number, dist: number) {
     const moved = Math.abs(p[P.X] - this.prevX[i]);
     this.prevX[i] = p[P.X];
@@ -399,40 +387,13 @@ export class Session {
     if (!this.live && this.prevAir[i] > 0.35 && air === 0) this.burst(i, sat(this.prevAir[i] / 1.6));
     this.prevAir[i] = air;
     if (dist > 95 || moved > 4) return;
-    const surf = SURFACES[p[P.SURF]], fx = this.stage.fx, v = this.views[i], sp = SURFACE[surf], vt = p[P.VT], tint = this.tintFor(p, this.tint);
-    const T = this.world.terrain, yaw = p[P.YAW], far = dist > 45 ? 0.4 : 1;
-    if (p[P.GR] && vt > 1.5 && p[P.CRASH] <= 0) {
-      v.point(0, -COM_H, 0.8, V1);
-      V1.y = T.height(V1.x, V1.z) + 0.03;
-      V2.set(Math.sin(yaw) - Math.cos(yaw) * p[P.SLIDE] * Math.sign(p[P.VL]) * 0.6, 0, Math.cos(yaw) + Math.sin(yaw) * p[P.SLIDE] * Math.sign(p[P.VL]) * 0.6);
-      const amt = sat(p[P.SPIN] * 0.85 + p[P.THR] * 0.2 * sat(vt / 7) + p[P.SLIDE] * 0.55) * sp.roost;
-      if (surf === 'WATER') {
-        if (Math.random() < dt * 24 * far) fx.splash(V1, sat(vt / 16) * 0.5);
-      } else if (amt > 0.05) fx.roost(V1, V2, amt * far, tint, surf === 'MUD' ? 0 : this.dry, dt);
-      if (surf !== 'MUD' && surf !== 'WATER') fx.puff(V1, V2, sat(vt / 24) * 0.2 * this.dry * sp.roost * far, tint, dt, 1);
-      if (surf !== 'WATER' && surf !== 'ROCK') fx.marks.add(i * 2, V1.x, V1.y, V1.z, Math.cos(yaw), -Math.sin(yaw), 0.065 + p[P.SLIDE] * 0.03, 0.55 + amt * 0.4);
-      v.dirt = Math.min(0.6, v.dirt + dt * 0.0035 * sp.roost * (surf === 'MUD' ? 6 : 1));
-      if (surf === 'WATER') v.dirt = Math.max(0.05, v.dirt - dt * 0.25);
-    }
-    if (p[P.GF] && vt > 1.5 && p[P.CRASH] <= 0 && dist < 45 && surf !== 'WATER') {
-      v.point(0, -COM_H, -0.72, V1);
-      fx.marks.add(i * 2 + 1, V1.x, T.height(V1.x, V1.z) + 0.03, V1.z, Math.cos(yaw), -Math.sin(yaw), 0.045, 0.5);
-    }
-    if (p[P.CRASH] > 0 && p[P.CRASH] < 0.9 && vt > 3) {
-      V1.set(p[P.X], T.height(p[P.X], p[P.Z]) + 0.1, p[P.Z]);
-      fx.puff(V1, V2.set(0, 0, 0), 0.9 * this.dry, tint, dt, 1);
-    }
+    this.dirt.ride(i, p, this.views[i], dt, dist);
   }
   private burst(i: number, k: number) {
-    const p = this.shown[i], c = this.stage.camera.position;
-    if (Math.hypot(p[P.X] - c.x, p[P.Z] - c.z) > 80) return;
-    V1.set(p[P.X], this.world.terrain.height(p[P.X], p[P.Z]) + 0.05, p[P.Z]);
-    if (SURFACES[p[P.SURF]] === 'WATER') this.stage.fx.splash(V1, 0.4 + k);
-    else this.stage.fx.burst(V1, 0.25 + k * 0.8, this.tintFor(p, this.tint), this.dry);
+    this.dirt.burst(this.shown[i], k);
   }
   private splash(i: number, k: number) {
-    const p = this.shown[i];
-    this.stage.fx.splash(V1.set(p[P.X], p[P.Y] - 0.5, p[P.Z]), 0.4 + k);
+    this.dirt.splash(this.shown[i], k);
   }
 
   // -------------------------------------------------------------- sound
