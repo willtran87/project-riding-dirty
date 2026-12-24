@@ -23,6 +23,8 @@ export interface Look {
   clouds: number;
   cloudCol: number;
   stars: number;
+  /** How much the dust in the air picks up from floodlights. */
+  flood: number;
   rain: number;
   wet: number;
   wind: number;
@@ -32,9 +34,9 @@ export interface Look {
 }
 
 const CLEAR: Record<TrackId, Look> = {
-  QUARRY: { elev: 34, azim: 215, sun: 0xffe2b4, sunI: 4.3, zenith: 0x1f5fae, horizon: 0xcfdbe0, ground: 0x8a6a4c, fog: 0xc6c8c0, fogD: 0.00105, envI: 0.62, exposure: 1.0, clouds: 0.42, cloudCol: 0xffffff, stars: 0, rain: 0, wet: 0, wind: 0.5, dust: 1, lamps: 0, bloom: 0.5 },
-  PINE: { elev: 38, azim: 150, sun: 0xffe9c6, sunI: 4.0, zenith: 0x3c78b4, horizon: 0xd3dfdf, ground: 0x4a5136, fog: 0xb9cbc8, fogD: 0.0021, envI: 0.7, exposure: 1.06, clouds: 0.5, cloudCol: 0xffffff, stars: 0, rain: 0, wet: 0.05, wind: 0.45, dust: 0.6, lamps: 0, bloom: 0.55 },
-  MESA: { elev: 29, azim: 240, sun: 0xffd9a0, sunI: 4.6, zenith: 0x1c5aa8, horizon: 0xdcdcd0, ground: 0xa35a34, fog: 0xdcc3a6, fogD: 0.0008, envI: 0.6, exposure: 0.98, clouds: 0.3, cloudCol: 0xfff6e6, stars: 0, rain: 0, wet: 0, wind: 0.6, dust: 1.15, lamps: 0, bloom: 0.5 },
+  QUARRY: { elev: 34, azim: 215, sun: 0xffe2b4, sunI: 4.3, zenith: 0x1f5fae, horizon: 0xcfdbe0, ground: 0x8a6a4c, fog: 0xc6c8c0, fogD: 0.00105, envI: 0.62, exposure: 1.0, clouds: 0.42, cloudCol: 0xffffff, stars: 0, flood: 0, rain: 0, wet: 0, wind: 0.5, dust: 1, lamps: 0, bloom: 0.5 },
+  PINE: { elev: 38, azim: 150, sun: 0xffe9c6, sunI: 4.0, zenith: 0x3c78b4, horizon: 0xd3dfdf, ground: 0x4a5136, fog: 0xb9cbc8, fogD: 0.0021, envI: 0.7, exposure: 1.06, clouds: 0.5, cloudCol: 0xffffff, stars: 0, flood: 0, rain: 0, wet: 0.05, wind: 0.45, dust: 0.6, lamps: 0, bloom: 0.55 },
+  MESA: { elev: 29, azim: 240, sun: 0xffd9a0, sunI: 4.6, zenith: 0x1c5aa8, horizon: 0xdcdcd0, ground: 0xa35a34, fog: 0xdcc3a6, fogD: 0.0008, envI: 0.6, exposure: 0.98, clouds: 0.3, cloudCol: 0xfff6e6, stars: 0, flood: 0, rain: 0, wet: 0, wind: 0.6, dust: 1.15, lamps: 0, bloom: 0.5 },
 };
 
 const MOD: Record<WeatherId, Partial<Look>> = {
@@ -49,8 +51,14 @@ const MOD: Record<WeatherId, Partial<Look>> = {
   STORM: { sunI: 0.95, sun: 0xc4d2e0, zenith: 0x47545f, horizon: 0x87949a, fog: 0x74828a, fogD: 0.0058, envI: 1.3, exposure: 1.36, clouds: 1, cloudCol: 0x79848c, rain: 1, wet: 1, wind: 1.8, dust: 0, lamps: 1, bloom: 1 },
 };
 
+/** Red Mesa races under floodlights, and the lit dirt throws light back up. The trails have the moon and the bikes' own headlights. */
+const NIGHTS: Record<TrackId, Partial<Look>> = {
+  MESA: { ground: 0x5c4028, flood: 0.6 },
+  QUARRY: { sunI: 1.5, horizon: 0x2a3b5f, ground: 0x23262e, envI: 1.3 },
+  PINE: { sunI: 1.7, horizon: 0x2c4058, ground: 0x20282a, envI: 1.5 }
+};
 export function lookFor(track: TrackId, weather: WeatherId): Look {
-  return { ...CLEAR[track], ...MOD[weather] };
+  return { ...CLEAR[track], ...MOD[weather], ...(weather === 'NIGHT' ? NIGHTS[track] : null) };
 }
 
 const C1 = new THREE.Color(), C2 = new THREE.Color();
