@@ -144,27 +144,20 @@ export class Score extends Music {
     if (b < 22) this.band(b, s, t, b >= 12);
     else if (b < 24) this.tom(t, 165 - (b * 4 + s - 88) * 12, 0.55);
   };
-  /** Swagger: the band stops dead for every name. Then the kick, and it all falls away. */
+  /** Swagger, with a crash on every cut. Then the kick, and it all falls away. */
   private readonly rivals: Part = (b, s, t) => {
     const i = b * 4 + s;
-    if (b < 8) return this.band(b, s, t, true);
-    if (b < 24) {
-      const k = i % 16, root = ROOTS[((b - 8) >> 2) % 4];
-      if (k < 6) this.band(b, s, t, false);
-      else if (k === 6) this.stab(t, root, 1);
-      else if (k === 14 || k === 15) this.tom(t, k === 14 ? 150 : 110, 0.4);
+    if (b < 26) {
+      this.band(b, s, t, b < 16);
+      if (i === 32 || i === 48 || i === 64 || i === 88) this.crash(t, 0.34);
+      if (b >= 24) this.roll(i - 96, 8, t);
       return;
     }
-    if (b < 30) {
-      this.band(b, s, t, false);
-      if (b >= 28) this.roll(i - 112, 8, t);
-      return;
-    }
-    if (i === 120) {
+    if (i === 104) {
       this.stab(t, 34, 0.3);
       this.rise(t, S16 * 15, 0.3);
     }
-    if (i === 136) {
+    if (i === 120) {
       this.boom(t, 1.1, 2.4);
       this.drone(t, 26, S16 * 24);
     }

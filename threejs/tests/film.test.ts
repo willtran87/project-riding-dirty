@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { RIDERS } from '../src/data/career';
 import { lengthOf, packReel, readReel, sampleTake, type Reel } from '../src/film/reel';
 import { ACTS, BEAT, beatsOf, elapsed, speedAt, startOf } from '../src/film/script';
 import { POSE as P, POSE_N, STEPS, SURFACES } from '../src/sim/pose';
@@ -20,13 +19,6 @@ describe('the opening', () => {
       expect(s.who ?? 0, name).toBeLessThan(k.cast.length);
     }
     for (const name of Object.keys(reel)) expect(shots.some(({ s }) => s.take === name), `${name} is used`).toBe(true);
-  });
-
-  it('shows the rival it names', () => {
-    for (const { s, name } of shots) if (s.plate) {
-      expect(RIDERS.some((r) => r.id === s.plate!.id), name).toBe(true);
-      expect(reel[s.take].cast[s.who ?? 0], name).toBe(s.plate.id);
-    }
   });
 
   // fails when a track or the way bikes sit has changed since the takes were recorded: run `npm run film`

@@ -16,7 +16,8 @@ try {
     await page.goto(url);
     await button('Press any key').waitFor({ timeout: 60000 });
     await page.keyboard.press('Enter');
-    await page.locator('.f-line.in').waitFor({ timeout: 20000 });
+    // the black has lifted
+    await page.waitForFunction(() => document.querySelector('.film.on .f-black:not(.in)'), null, { timeout: 20000 });
   });
   await step('menu is up', async () => { await button('Skip').click({ timeout: 20000 }); await button(/^Ride/).waitFor({ timeout: 60000 }); });
   await step('race runs', async () => {
