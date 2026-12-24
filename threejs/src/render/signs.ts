@@ -202,10 +202,14 @@ function welcome(c: CanvasRenderingContext2D, name: string) {
   text(c, 'Riders ahead. Keep off the course.', 512, 370, 54, { align: 'center', weight: 500, max: 860, fill: '#efe6cc' });
 }
 
-/** Number card for one starting gate. */
-export const gateTexture = (n: number) =>
-  canvasTex(128, 48, (c) => {
+const gates = new Map<number, THREE.Texture>();
+/** Number plate on a start gate. The same twelve serve every track. */
+export function gateTexture(n: number) {
+  let t = gates.get(n);
+  if (!t) gates.set(n, (t = canvasTex(128, 48, (c) => {
     c.fillStyle = '#ffc61a';
     c.fillRect(0, 0, 128, 48);
     text(c, String(n), 64, 26, 42, { align: 'center', fill: '#1b2430' });
-  });
+  })));
+  return t;
+}

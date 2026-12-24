@@ -54,6 +54,10 @@ export function lookFor(track: TrackId, weather: WeatherId): Look {
 
 const C1 = new THREE.Color(), C2 = new THREE.Color();
 const COLOURS = new Set(['sun', 'zenith', 'horizon', 'ground', 'fog', 'cloudCol']);
+export function sunOf(l: Look) {
+  const el = THREE.MathUtils.degToRad(l.elev), az = THREE.MathUtils.degToRad(l.azim);
+  return new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+}
 export function mixLook(a: Look, b: Look, t: number): Look {
   const o = { ...a };
   for (const k of Object.keys(a) as (keyof Look)[]) o[k] = COLOURS.has(k) ? C1.set(a[k]).lerp(C2.set(b[k]), t).getHex() : a[k] + (b[k] - a[k]) * t;
@@ -150,8 +154,7 @@ export class Sky {
 
   apply(l: Look, rebuildEnv = true) {
     this.look = l;
-    const el = THREE.MathUtils.degToRad(l.elev), az = THREE.MathUtils.degToRad(l.azim);
-    this.sunDir.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+    this.sunDir.copy(sunOf(l));
     const u = this.mat.uniforms;
     u.uSun.value.set(l.sun).multiplyScalar(Math.min(1, l.sunI / 3.4));
     u.uZenith.value.set(l.zenith);
@@ -171,6 +174,12 @@ export class Sky {
     this.renderer.toneMappingExposure = l.exposure;
     if (rebuildEnv) this.rebuildEnv();
     this.sun.position.copy(this.sunDir).multiplyScalar(500);
+  }
+
+  /** Build the reflection filters on an empty scene. The driver makes us wait for them, so do it while other loading is under way. */
+  prime() {
+    this.env ??= this.pm.fromScene(new THREE.Scene(), 0.015);
+    this.scene.environment = this.env.texture;
   }
 
   rebuildEnv() {

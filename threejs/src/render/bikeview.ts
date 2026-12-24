@@ -11,7 +11,7 @@ const t1 = V(), t2 = V(), t3 = V(), t4 = V(), q1 = new THREE.Quaternion(), q2 = 
 const AXLE_F = V(0, 0.352, -0.74), PIVOT = V(0, 0.405, 0.13);
 
 /** Palette-driven paint, cloth and metal with dirt that builds up over a race. */
-function makeMaterial(l: Livery, map: THREE.Texture, ghost: boolean) {
+export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean) {
   const pal = paletteFor(l);
   const u = { uPal: { value: pal.A }, uMet: { value: pal.B }, uAtlas: { value: map }, uDirt: { value: 0.12 }, uDirtCol: { value: new THREE.Color(0x6b4a2e) }, uGhost: { value: ghost ? 1 : 0 } };
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0, transparent: ghost, depthWrite: !ghost, opacity: ghost ? 0.3 : 1 });
@@ -103,7 +103,7 @@ export class BikeView {
   private readonly restPos = {} as Record<BoneName, THREE.Vector3>;
   private readonly rake: THREE.Quaternion;
   private readonly forkRest: THREE.Vector3;
-  private mat: ReturnType<typeof makeMaterial>;
+  private mat: ReturnType<typeof bikeMaterial>;
   private cur = body();
   private tgt = body();
   private lod = 0;
@@ -117,7 +117,7 @@ export class BikeView {
   dirt = 0.1;
 
   constructor(assets: Assets, livery: Livery, private readonly opts: { ghost?: boolean; texSize?: number } = {}) {
-    this.mat = makeMaterial(livery, liveryTexture(livery, opts.texSize ?? 1024), !!opts.ghost);
+    this.mat = bikeMaterial(livery, liveryTexture(livery, opts.texSize ?? 1024), !!opts.ghost);
     const A = assets.bike;
     const mk = (n: string, parent: THREE.Object3D) => {
       const mesh = new THREE.Mesh(A[n].geo, this.mat.m);

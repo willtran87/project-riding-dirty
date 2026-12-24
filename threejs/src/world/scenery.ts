@@ -29,6 +29,7 @@ export class Scenery {
   plantCount = 0;
   private readonly r: Rng;
   private readonly nz: Noise2;
+  private readonly bulky: Inst[] = [];
 
   constructor(readonly course: Course, readonly terrain: Terrain) {
     this.r = rng(hashString(course.def.id + 'scenery'));
@@ -56,6 +57,7 @@ export class Scenery {
   private prop(k: string, x: number, z: number, yaw: number, o: Partial<Inst> = {}) {
     const inst: Inst = { k, v: 0, x, y: this.terrain.height(x, z), z, yaw, s: 1, tilt: 0, ...o };
     (k.startsWith('fan_') ? this.fans : this.props).push(inst);
+    if (BIG.has(k)) this.bulky.push(inst);
     return inst;
   }
 
@@ -167,7 +169,7 @@ export class Scenery {
         lo = Math.min(lo, h);
         hi = Math.max(hi, h);
       }
-      if (this.props.some((p) => p.s >= 1 && BIG.has(p.k) && Math.hypot(p.x - a.x, p.z - a.z) < radius + 9)) continue;
+      if (this.bulky.some((p) => p.s >= 1 && Math.hypot(p.x - a.x, p.z - a.z) < radius + 9)) continue;
       const score = hi - lo + Math.abs(d) * 0.02;
       if (score < bs) {
         bs = score;
@@ -309,7 +311,7 @@ export class Scenery {
     const T = this.terrain, r = this.r, id = this.course.def.id, hw = this.course.hw, nz = this.nz, P = this.colliders;
     const occupied = new Map<number, Inst[]>();
     const ok = (k: number) => k;
-    for (const p of this.props) if (BIG.has(p.k)) {
+    for (const p of this.bulky) {
       const key = ok(Scenery.cellKey(p.x, p.z));
       (occupied.get(key) ?? occupied.set(key, []).get(key)!).push(p);
     }
