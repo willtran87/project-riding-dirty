@@ -1,10 +1,13 @@
+import { Vector3 } from 'three';
+import { TRACKS } from '../data/tracks';
 import { clamp, formatTime, ordinal, sat } from '../core/math';
 import type { Input } from '../game/input';
 import type { Session } from '../game/session';
 import type { Settings } from '../game/save';
 import { FLOW_COST } from '../sim/bike';
-import { LAUNCH_BAND, type RaceEvent, type Tone } from '../sim/race';
-import { fitMap, h, mapPath, ridersOff, type MapFit } from './dom';
+import { POSE as P, type Pose } from '../sim/pose';
+import { LAUNCH_BAND, type Entrant, type RaceEvent, type Tone } from '../sim/race';
+import { fitMap, h, mapPath, ridersOff, WEATHER, type MapFit } from './dom';
 import { TouchPad } from './touch';
 
 const FLOW_NAME = { SURGE: 'Surge', RAIL: 'Rail', COMPOSE: 'Compose' };
@@ -16,6 +19,10 @@ interface Msg {
   hold: number;
   prio: number;
 }
+
+const V = new Vector3();
+/** A place on the screen, how far off its rider is, and how much its label is lifted to clear others. */
+type Spot = { x: number; y: number; far: number; up: number };
 
 /** In-race display. Text nodes are only touched when their value changes. */
 export class Hud {
@@ -51,6 +58,13 @@ export class Hud {
   private readonly task = h('div.h-task');
   private readonly arrow = h('div.h-arrow', h('div'), h('span'));
   private readonly hint = h('div.h-hint');
+  private readonly title = h('div.h-title', h('b'), h('span'));
+  /** Key to press, over the rider you can reach. */
+  private readonly kickTag = h('kbd.h-tag');
+  /** Names over riders who are after you. */
+  private readonly madTags = [0, 1, 2].map(() => h('div.h-tag.mad'));
+  private readonly lifts = new Map<HTMLElement, number>();
+  private em = 16;
   private readonly map = document.createElement('canvas');
   private readonly touch: TouchPad;
   private readonly cache = new Map<Element, string>();
@@ -70,7 +84,7 @@ export class Hud {
     this.touch = new TouchPad(input);
     this.map.className = 'h-map';
     this.map.width = this.map.height = 320;
-    this.root.append(
+    this.root.append(...this.madTags, this.kickTag, this.title,
       h('div.h-tl', this.plate, h('div.h-gaps', this.ahead, this.behind)), h('div.h-tr', this.time, this.lap, this.delta), this.map,
       h('div.h-br', h('div.h-speed', this.gear, this.speed, this.unit), this.rpm, this.flowBox), this.board, this.trick, this.launch, this.balance, this.task, this.arrow, this.hint, this.touch.root,
     );
@@ -107,6 +121,10 @@ export class Hud {
     this.set(this.unit, st.units === 'KMH' ? 'km/h' : 'mph');
     this.arrow.hidden = ev.format !== 'SALVAGE';
     this.launch.hidden = s.race.state !== 'GATE';
+    this.set(this.title.firstChild as Element, ev.name);
+    const wx = s.race.weathers;
+    this.set(this.title.lastChild as Element, [TRACKS[ev.track].name + (ev.reverse ? ' backwards' : ''), s.race.totalLaps > 1 ? `${s.race.totalLaps} laps` : ev.duration ? `${ev.duration} seconds` : '', wx.length > 1 ? 'changing weather' : WEATHER[wx[0]].toLowerCase()].filter(Boolean).join(', '));
+    this.on(this.root, 'pre', s.race.state === 'GATE');
     this.taskKey = '';
     this.buildTask(s);
     this.setupMap(s);
@@ -245,6 +263,8 @@ export class Hud {
   // ---------------------------------------------------------------- per frame
   update(s: Session, dt: number) {
     const r = s.race, me = r.player, b = me.bike, ev = r.opt.event;
+    this.on(this.root, 'pre', r.state === 'GATE');
+    this.tags(s);
     if (!r.solo) {
       this.set(this.place, String(me.place));
       this.set(this.of, `of ${r.entrants.length}`);
@@ -337,6 +357,40 @@ export class Hud {
     this.tickHints(s, dt);
     this.drawMap(s);
     this.touch.update(b.grounded, r.state === 'GATE', r.opt.spec.manual, r.solo, !!r.target);
+  }
+
+  /** Labels that ride along with other riders. */
+  private tags(s: Session) {
+    const r = s.race, on = r.state === 'RUN' && r.player.finish === null && !r.solo, mad: Entrant[] = [];
+    if (on) for (const e of r.entrants) if (e !== r.player && !e.out && !e.bike.crashed && r.angry(e)) mad.push(e);
+    const near = mad.flatMap((e) => { const at = this.spot(s, s.shown[r.entrants.indexOf(e)], 1.5); return at && at.far < 55 ? [{ e, at }] : []; }).sort((a, b) => a.at.far - b.at.far).slice(0, 3);
+    const to = on && this.input.device !== 'touch' && r.player.bike.canKick ? r.target : null, kick = to && (near.find((x) => x.e === to)?.at ?? this.spot(s, s.shown[r.entrants.indexOf(to)], 1.5));
+    if (near.length || kick) this.em = parseFloat(getComputedStyle(this.root).fontSize);
+    this.madTags.forEach((el, i) => {
+      if (near[i]) this.set(el, last(near[i].e.name));
+      this.pin(el, near[i]?.at ?? null, near.slice(0, i).map((x) => x.at), 6);
+    });
+    if (kick) this.set(this.kickTag, this.input.label('kick'));
+    this.pin(this.kickTag, kick, near.map((x) => x.at), 4);
+  }
+  /** Where a point above a rider falls on the screen, or null if it is out of view. */
+  private spot(s: Session, p: Pose, up: number): Spot | null {
+    const cam = s.stage.camera, far = V.set(p[P.X], p[P.Y] + up, p[P.Z]).distanceTo(cam.position);
+    V.project(cam);
+    return far < 2.2 || V.z > 1 || Math.abs(V.x) > 0.96 || Math.abs(V.y) > 0.9 ? null : { x: (V.x * 0.5 + 0.5) * innerWidth, y: (0.5 - V.y * 0.5) * innerHeight, far, up: 0 };
+  }
+  /** Puts a label at a point, lifted clear of the labels already placed. `wide` is how many ems apart two can sit side by side. */
+  private pin(el: HTMLElement, at: Spot | null, placed: Spot[], wide: number) {
+    this.on(el, 'in', !!at);
+    if (!at) return void this.lifts.delete(el);
+    let up = 0;
+    for (let i = 0; i < placed.length; i++)
+      for (const q of placed) if (Math.abs(q.x - at.x) < wide * this.em && Math.abs(q.y - q.up - at.y + up) < 1.9 * this.em) up = at.y - q.y + q.up + 1.9 * this.em;
+    // the key goes over its rider's own name, whose place must stay as it is
+    if (el !== this.kickTag) at.up = up;
+    const was = this.lifts.get(el) ?? up, now = was + (up - was) * 0.25;
+    this.lifts.set(el, now);
+    el.style.transform = `translate(${at.x.toFixed(1)}px, ${(at.y - now).toFixed(1)}px) translate(-50%, -100%)`;
   }
 
   private tickHints(s: Session, dt: number) {
