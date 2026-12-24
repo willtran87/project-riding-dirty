@@ -1,0 +1,200 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+/** Palette slots shared by the bike and rider shader. Order matters. */
+export const SLOTS = [
+  'paint1', 'paint2', 'paint3', 'plastic', 'rubber', 'engine', 'alloy', 'frame', 'anodized', 'steel', 'titanium', 'seat', 'plate',
+  'jersey', 'jersey2', 'pants', 'pants2', 'boot', 'boot2', 'glove', 'helmet', 'helmet2', 'goggle', 'lens',
+] as const;
+export type Slot = (typeof SLOTS)[number];
+
+export interface Part {
+  geo: THREE.BufferGeometry;
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+}
+export interface RiderAsset {
+  geo: THREE.BufferGeometry;
+  bones: { name: string; world: THREE.Matrix4; inverse: THREE.Matrix4 }[];
+}
+export interface PropAsset {
+  /** Everything that uses baked vertex colour. */
+  solid: THREE.BufferGeometry | null;
+  /** Printed vinyl with UVs (banners, boards, vans). */
+  vinyl: THREE.BufferGeometry | null;
+  /** Clothing that takes the instance colour. */
+  shirt: boolean;
+  size: THREE.Vector3;
+}
+
+const attr = (g: THREE.BufferGeometry, name: string) => g.getAttribute(name) as THREE.BufferAttribute | undefined;
+
+/** Join a node's per-material primitives into one geometry with float colour + material channels. */
+function mergePrims(prims: { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }[], channel: (m: THREE.MeshStandardMaterial) => { rgb: [number, number, number]; a: number; b: number }) {
+  let nv = 0, ni = 0;
+  for (const p of prims) {
+    nv += attr(p.geo, 'position')!.count;
+    ni += p.geo.index ? p.geo.index.count : attr(p.geo, 'position')!.count;
+  }
+  const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), col = new Float32Array(nv * 3), aux = new Float32Array(nv * 2);
+  const skinned = !!attr(prims[0].geo, 'skinIndex');
+  const si = skinned ? new Uint8Array(nv * 4) : null, sw = skinned ? new Float32Array(nv * 4) : null;
+  const idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+  let v = 0, k = 0;
+  for (const { geo, mat } of prims) {
+    const P = attr(geo, 'position')!, N = attr(geo, 'normal')!, U = attr(geo, 'uv'), C = attr(geo, 'color'), n = P.count;
+    const ch = channel(mat);
+    for (let i = 0; i < n; i++) {
+      const o = v + i;
+      pos[o * 3] = P.getX(i); pos[o * 3 + 1] = P.getY(i); pos[o * 3 + 2] = P.getZ(i);
+      nor[o * 3] = N.getX(i); nor[o * 3 + 1] = N.getY(i); nor[o * 3 + 2] = N.getZ(i);
+      if (U) { uv[o * 2] = U.getX(i); uv[o * 2 + 1] = U.getY(i); }
+      const ao = C ? C.getX(i) : 1;
+      col[o * 3] = ch.rgb[0] * ao; col[o * 3 + 1] = ch.rgb[1] * ao; col[o * 3 + 2] = ch.rgb[2] * ao;
+      aux[o * 2] = ch.a; aux[o * 2 + 1] = ch.b;
+      if (si && sw) {
+        const J = attr(geo, 'skinIndex')!, W = attr(geo, 'skinWeight')!;
+        for (let q = 0; q < 4; q++) { si[o * 4 + q] = J.getComponent(i, q); sw[o * 4 + q] = W.getComponent(i, q); }
+      }
+    }
+    if (geo.index) for (let i = 0; i < geo.index.count; i++) idx[k++] = geo.index.getX(i) + v;
+    else for (let i = 0; i < n; i++) idx[k++] = i + v;
+    v += n;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aAux', new THREE.BufferAttribute(aux, 2));
+  if (si && sw) {
+    g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
+    g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+  }
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.computeBoundingSphere();
+  g.computeBoundingBox();
+  return g;
+}
+
+/** Full and light versions in one buffer, so a draw can pick either with a range (shadows always take the light one). */
+export function joinLod(hi: THREE.BufferGeometry, lo: THREE.BufferGeometry) {
+  const g = new THREE.BufferGeometry(), nh = attr(hi, 'position')!.count, nl = attr(lo, 'position')!.count, a = hi.index!, b = lo.index!;
+  for (const n of Object.keys(hi.attributes)) {
+    const x = attr(hi, n)!, y = attr(lo, n)!, out = new (x.array.constructor as Float32ArrayConstructor)((nh + nl) * x.itemSize);
+    out.set(x.array as Float32Array);
+    out.set(y.array as Float32Array, nh * x.itemSize);
+    g.setAttribute(n, new THREE.BufferAttribute(out, x.itemSize, x.normalized));
+  }
+  const idx = nh + nl > 65535 ? new Uint32Array(a.count + b.count) : new Uint16Array(a.count + b.count);
+  idx.set(a.array);
+  for (let i = 0; i < b.count; i++) idx[a.count + i] = b.getX(i) + nh;
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.userData.lod = [a.count, b.count];
+  g.computeBoundingSphere();
+  g.computeBoundingBox();
+  pickLod(g, 0);
+  return g;
+}
+export const pickLod = (g: THREE.BufferGeometry, l: number) => (l ? g.setDrawRange(g.userData.lod[0], g.userData.lod[1]) : g.setDrawRange(0, g.userData.lod[0]));
+
+function collect(root: THREE.Object3D) {
+  const prims: { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }[] = [];
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh) prims.push({ geo: m.geometry, mat: m.material as THREE.MeshStandardMaterial });
+  });
+  return prims;
+}
+
+const slotChannel = (m: THREE.MeshStandardMaterial) => ({ rgb: [1, 1, 1] as [number, number, number], a: Math.max(0, SLOTS.indexOf(m.name as Slot)), b: 0 });
+const propChannel = (m: THREE.MeshStandardMaterial) => {
+  const c = m.color;
+  const lamp = m.name === 'p_lamp';
+  return { rgb: [c.r, c.g, c.b] as [number, number, number], a: lamp ? -1 : m.name === 'p_shirt' ? 2 + m.roughness : m.roughness, b: m.metalness };
+};
+
+/** Panels are printed on both sides: make the back read forwards too. */
+function unmirror(src: THREE.BufferGeometry) {
+  const g = src.index ? src.toNonIndexed() : src, uv = attr(g, 'uv');
+  if (!uv) return g;
+  for (let i = 0; i < uv.count; i += 3) {
+    const x = uv.getX(i), y = uv.getY(i), area = (uv.getX(i + 1) - x) * (uv.getY(i + 2) - y) - (uv.getY(i + 1) - y) * (uv.getX(i + 2) - x);
+    if (area > 1e-9) for (let k = i; k < i + 3; k++) uv.setX(k, 1 - uv.getX(k));
+  }
+  return g;
+}
+
+export class Assets {
+  bike!: Record<string, Part>;
+  rider!: RiderAsset;
+  props: Record<string, PropAsset> = {};
+  nature: Record<string, { leaf: THREE.BufferGeometry | null; solid: THREE.BufferGeometry | null }> = {};
+  foliage!: THREE.Texture;
+
+  async load(progress: (f: number) => void) {
+    const manager = new THREE.LoadingManager();
+    const gl = new GLTFLoader(manager);
+    const base = import.meta.env.BASE_URL + 'models/';
+    const files = ['bike', 'bike_lod', 'rider', 'rider_lod', 'nature', 'props'] as const;
+    let done = 0;
+    const tick = <T>(v: T) => (progress(++done / (files.length + 1)), v);
+    const [bike, bikeLod, rider, riderLod, nature, props, foliage] = await Promise.all([
+      ...files.map((f) => gl.loadAsync(`${base}${f}.glb`).then(tick)),
+      new THREE.TextureLoader(manager).loadAsync(import.meta.env.BASE_URL + 'textures/foliage.png').then(tick),
+    ] as [Promise<any>, Promise<any>, Promise<any>, Promise<any>, Promise<any>, Promise<any>, Promise<THREE.Texture>]);
+    this.bike = this.parts(bike.scene);
+    const lite = this.parts(bikeLod.scene);
+    for (const n of Object.keys(this.bike)) this.bike[n].geo = joinLod(this.bike[n].geo, (lite[n] ?? this.bike[n]).geo);
+    this.rider = this.skin(rider.scene);
+    this.rider.geo = joinLod(this.rider.geo, this.skin(riderLod.scene).geo);
+    for (const o of [...props.scene.children]) this.prop(o);
+    for (const o of [...nature.scene.children]) {
+      const prims = collect(o);
+      const leaf = prims.filter((p) => p.mat.name === 'foliage'), solid = prims.filter((p) => p.mat.name !== 'foliage');
+      this.nature[o.name] = { leaf: leaf.length ? mergePrims(leaf, () => ({ rgb: [1, 1, 1], a: 0.8, b: 0 })) : null, solid: solid.length ? mergePrims(solid, propChannel) : null };
+    }
+    foliage.colorSpace = THREE.SRGBColorSpace;
+    foliage.flipY = false;
+    foliage.anisotropy = 4;
+    foliage.generateMipmaps = true;
+    this.foliage = foliage;
+  }
+
+  private parts(scene: THREE.Object3D) {
+    const out: Record<string, Part> = {};
+    scene.updateMatrixWorld(true);
+    const plate = SLOTS.indexOf('plate');
+    for (const o of scene.children) out[o.name] = { geo: mergePrims(collect(o), slotChannel), position: o.position.clone(), quaternion: o.quaternion.clone() };
+    // side graphics were authored mirrored; flip them inside their atlas cell so lettering reads forward
+    const uv = attr(out.chassis.geo, 'uv')!, aux = attr(out.chassis.geo, 'aAux')!;
+    for (let i = 0; i < uv.count; i++) if (aux.getX(i) === plate) uv.setX(i, uv.getX(i) < 0.5 ? 0.5 - uv.getX(i) : 1.5 - uv.getX(i));
+    return out;
+  }
+
+  private skin(scene: THREE.Object3D): RiderAsset {
+    scene.updateMatrixWorld(true);
+    let skel: THREE.Skeleton | null = null;
+    scene.traverse((o) => {
+      const s = o as THREE.SkinnedMesh;
+      if (s.isSkinnedMesh && !skel) skel = s.skeleton;
+    });
+    const sk = skel as unknown as THREE.Skeleton;
+    return {
+      geo: mergePrims(collect(scene), slotChannel),
+      bones: sk.bones.map((b, i) => ({ name: b.name, world: b.matrixWorld.clone(), inverse: sk.boneInverses[i].clone() })),
+    };
+  }
+
+  private prop(o: THREE.Object3D) {
+    const prims = collect(o);
+    const vinyl = prims.filter((p) => p.mat.name === 'p_vinyl'), solid = prims.filter((p) => p.mat.name !== 'p_vinyl');
+    const box = new THREE.Box3().setFromObject(o);
+    this.props[o.name] = {
+      solid: solid.length ? mergePrims(solid, propChannel) : null,
+      vinyl: vinyl.length ? unmirror(mergePrims(vinyl, propChannel)) : null,
+      shirt: prims.some((p) => p.mat.name === 'p_shirt'),
+      size: box.getSize(new THREE.Vector3()),
+    };
+  }
+}
