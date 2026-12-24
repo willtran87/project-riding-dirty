@@ -110,8 +110,8 @@ export function signTexture(kind: string, v: number, course: { name: string; id:
         c.fillStyle = '#ffc61a';
         c.fillRect(0, 0, 512, 192);
         c.fillStyle = '#16191d';
-        // 1 points right, 0 left
-        if (!v) c.setTransform(-1, 0, 0, 1, 512, 0);
+        // 1 points right, 0 left; 2 and 3 are the same for riders coming the other way
+        if (v % 2 === 0) c.setTransform(-1, 0, 0, 1, 512, 0);
         for (let i = 0; i < 3; i++) {
           const x = 52 + i * 148;
           c.beginPath();

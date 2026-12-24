@@ -7,7 +7,7 @@ import { brawler, makeRace, ride, world } from './helpers';
 describe('grudge match', () => {
   it('rewards kicking and gives nothing for just riding round', () => {
     const go = (seed: number, fight: boolean) => { const r = makeRace('MESA_GRUDGE', { seed }); ride(r, fight ? brawler() : undefined); return r; };
-    const fights = [1, 8, 15].map((s) => go(s, true)), rides = [1, 8].map((s) => go(s, false));
+    const fights = [1, 2, 3, 4, 5, 6].map((s) => go(s, true)), rides = [1, 8].map((s) => go(s, false));
     for (const r of [...fights, ...rides]) {
       const rows = r.classify(), me = rows.find((x) => x.player)!;
       expect(r.time).toBeLessThan(96);
@@ -17,6 +17,9 @@ describe('grudge match', () => {
       expect(me.place).toBe(r.player.place);
     }
     expect(rides.map((r) => r.medal())).toEqual([0, 0]);
+    // gold, silver and bronze go to the three who floored the most, and a rider who picks fights is sometimes one of them
+    expect(fights.map((r) => r.medal())).toEqual(fights.map((r) => Math.max(0, 4 - r.classify().find((x) => x.player)!.place)));
+    expect(fights.reduce((n, r) => n + r.knockoffs, 0)).toBeGreaterThan(4);
     expect(Math.max(...fights.map((r) => r.medal()))).toBeGreaterThan(1);
     // the rivals are there for a fight too
     expect(Math.min(...rides.map((r) => r.classify()[0].downs))).toBeGreaterThan(0);

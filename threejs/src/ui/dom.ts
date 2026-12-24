@@ -1,4 +1,5 @@
 import { TRACKS, type TrackId } from '../data/tracks';
+import type { WeatherId } from '../render/sky';
 import { Course } from '../world/course';
 
 type Kid = Node | string | number | null | undefined | false;
@@ -79,5 +80,6 @@ export function profileStrip(id: TrackId, w = 320, hgt = 46, reverse = false) {
   return wrap;
 }
 export const money = (n: number) => `$${Math.round(n).toLocaleString('en')}`;
+export const WEATHER: Record<WeatherId, string> = { CLEAR: 'Clear', MIST: 'Morning mist', WIND: 'Windy', CLOUD: 'Overcast', DUSK: 'Dusk', SUNSET: 'Sunset', NIGHT: 'Under lights', RAIN: 'Rain', STORM: 'Storm' };
 /** Score in a grudge match. */
 export const ridersOff = (n: number) => `${n} rider${n === 1 ? '' : 's'} off`;
