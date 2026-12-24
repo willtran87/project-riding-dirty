@@ -47,6 +47,28 @@ export function ride(race: Race, hand: Hand = () => {}, limit = 420) {
   return { t, mine };
 }
 
+/** Rides alongside the nearest rival and kicks, with a moment to notice they are in reach. */
+export function brawler(): Hand {
+  let reach = 0, wait = 0;
+  return (race, c) => {
+    const P = race.player, b = P.bike, k = b.course;
+    if (race.state !== 'RUN') return;
+    const gap = (s: number) => { const d = (s - b.proj.s) * b.dir; return k.closed ? d - Math.round(d / k.length) * k.length : d; };
+    const near = race.entrants.filter((e) => e !== P && !e.out && !e.bike.crashed && !e.bike.safe).map((e) => ({ f: e.bike.proj, v: e.bike.vT, g: gap(e.bike.proj.s) })).filter((x) => x.g > -8 && x.g < 40).sort((x, y) => Math.abs(x.g) - Math.abs(y.g))[0];
+    if (near && b.grounded) {
+      const want = near.v + clamp(near.g * 0.5, -3, 4);
+      if (Math.abs(near.g) < 10) {
+        const s = b.proj.s + b.dir * 8, d = clamp(near.f.d + (b.proj.d >= near.f.d ? 1.2 : -1.2), -k.hw + 1, k.hw - 1), to = k.pointAt(s, d, { x: 0, z: 0 });
+        c.steer = clamp(-wrapPi(Math.atan2(-(to.x - b.x), -(to.z - b.z)) - b.yaw) * 2.4, -1, 1);
+      }
+      if (b.vT > want) { c.throttle = 0; c.brake = b.vT > want + 3 ? 0.7 : 0; }
+    }
+    reach = race.target ? reach + 1 : 0;
+    c.kick = reach > 30 && --wait < 0;
+    if (c.kick) wait = 100;
+  };
+}
+
 /** Points the bike at a place and drives there, whatever is in between. */
 export function steerTo(race: Race, c: Controls, x: number, z: number, top = 15) {
   const b = race.player.bike, err = wrapPi(Math.atan2(-(x - b.x), -(z - b.z)) - b.yaw), d = Math.hypot(x - b.x, z - b.z);

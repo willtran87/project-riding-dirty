@@ -79,3 +79,5 @@ export function profileStrip(id: TrackId, w = 320, hgt = 46, reverse = false) {
   return wrap;
 }
 export const money = (n: number) => `$${Math.round(n).toLocaleString('en')}`;
+/** Score in a grudge match. */
+export const ridersOff = (n: number) => `${n} rider${n === 1 ? '' : 's'} off`;

@@ -20,6 +20,9 @@ export type Mode = 'LIVE' | 'REPLAY' | 'PHOTO';
 const V1 = new THREE.Vector3(), V2 = new THREE.Vector3(), V3 = new THREE.Vector3(), C1 = new THREE.Color();
 const TINT: Partial<Record<(typeof SURFACES)[number], number>> = { SAND: 0xd8b27a, MUD: 0x3d2b1c, GRASS: 0x6d6238, GRAVEL: 0x8d8478, ROCK: 0x8d8478 };
 
+/** Events with nothing to race a ghost along. */
+const NO_GHOST = ['LESSON', 'FREESTYLE', 'SALVAGE', 'ELIMINATION', 'TAKEDOWN'];
+
 /** A running event on screen: steps the race, draws it, and turns what happens into sound, dirt and shake. */
 export class Session {
   readonly race: Race;
@@ -82,7 +85,7 @@ export class Session {
       this.prevAir.push(0);
       this.prevX.push(e.bike.x);
     }
-    this.ghost = profile.settings.ghost && !['LESSON', 'FREESTYLE', 'SALVAGE', 'ELIMINATION'].includes(opt.event.format) ? Ghost.parse(loadGhost(opt.event.id)) : null;
+    this.ghost = profile.settings.ghost && !NO_GHOST.includes(opt.event.format) ? Ghost.parse(loadGhost(opt.event.id)) : null;
     if (this.ghost) {
       this.ghostView = new BikeView(stage.assets, playerLivery(profile), { ghost: true, texSize: 256 });
       stage.scene.add(this.ghostView.root);
@@ -257,7 +260,7 @@ export class Session {
     }
     race.events.length = 0;
     const close = race.gaps(), final = race.totalLaps > 1 && me.lap === race.totalLaps;
-    const hot = me.bike.boost > 0 || final || race.style.chain > 2 || (race.time > 12 && ((close.ahead && close.ahead.gap < 0.7) || (close.behind && close.behind.gap < 0.6)));
+    const hot = me.bike.boost > 0 || race.opt.event.format === 'TAKEDOWN' || final || race.style.chain > 2 || (race.time > 12 && ((close.ahead && close.ahead.gap < 0.7) || (close.behind && close.behind.gap < 0.6)));
     a.intensity(me.finish !== null ? 2 : hot ? 3 : 2);
   }
   private keepLap(time: number) {
@@ -270,6 +273,7 @@ export class Session {
   /** The run to race against next time, if this one was worth keeping. */
   ghostData(): GhostData | null {
     const r = this.race;
+    if (NO_GHOST.includes(r.opt.event.format)) return null;
     if (r.opt.event.medalBy === 'lap') return this.bestLap ? encodeGhost(this.rec, 0, this.bestLap.from, this.bestLap.time, this.bestLap.splits) : null;
     const t = r.player.finish;
     return t === null ? null : encodeGhost(this.rec, 0, r.dropAt, t + 0.4, this.splits);

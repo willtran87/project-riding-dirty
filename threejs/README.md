@@ -1,6 +1,6 @@
 # Riding Dirty (Three.js)
 
-A from-scratch rebuild of *Riding Dirty* that runs in any WebGL 2 browser. No Godot, no engine export, no server code: the build is a folder of static files.
+A from-scratch rebuild of *Riding Dirty* that runs in any WebGL 2 browser. No Godot, no engine export, no server code: the build is a folder of static files. Pictures and an overview are in the [main README](../README.md).
 
 ## Run it
 
@@ -15,7 +15,7 @@ Then open <http://localhost:5178/>.
 | --- | --- |
 | `npm run build` | Type-checks and writes the game to `dist/`. Paths are relative, so it can be hosted from any folder. |
 | `npm run preview` | Serves `dist/` on <http://localhost:5179/> |
-| `npm test` | Headless rules, physics, lesson and save tests (about 30 s) |
+| `npm test` | Headless rules, physics, lesson and save tests (about 35 s) |
 | `npm run smoke` | Opens the built game in a browser, starts a race, pauses and quits. Run `npm run build` first. |
 | `npm run assets` | Rebuilds the models with Blender 5. Only needed after changing `blender/`. Add names to build only some, such as `npm run assets -- props people`. |
 
@@ -48,7 +48,20 @@ How to ride:
 - Preload up the face and let go at the lip. Match the bike to the landing.
 - A tap on lean trims the bike. Holding it with enough air underneath commits to a flip.
 - Clean riding fills Flow. It gives a surge on a straight, a rail in a corner, or a settled bike in the air.
-- Kick riders who are alongside. About three hits in a row put someone on the ground, or just one while they are in the air, sliding, wheelying or wobbling. Rivals kick too, and they hold grudges: watch the balance bar.
+- Kick riders who are alongside. About three hits in a row put someone on the ground, or just one while they are in the air, sliding, wheelying or wobbling. Rivals kick too, so watch the balance bar.
+
+## Riding dirty
+
+- Each rider you knock off pays $100 and 1 rep, for up to five riders an event.
+- Riders remember. Someone you floored comes after you in later races, more so each time, until they knock you off in return or a few races go by. The event screen lists who is after you, and their names are red in the race.
+- The *Riding dirty* lesson teaches kicking. *Grudge match* is scored on knockdowns alone: most in 90 seconds wins, and ties go to whoever got there first.
+- Ironhide Boots pays a bonus for kicking two riders off in one event.
+
+The rules are in `src/sim/race.ts` (`brawl`, `prey`) and the rewards in `src/game/career.ts` (`KNOCK_PAY`, `remember`).
+
+## Custom races
+
+Custom race on the menu sets the track, kind, direction, laps, rivals and weather. The last one you set up is remembered. They pay a little cash but no rep or medals, so they can't be used to skip the career. `customEvent` in `src/data/events.ts` turns the choices into an ordinary event, so everything else treats them like any other race.
 
 ## How it is put together
 
@@ -64,13 +77,13 @@ How to ride:
 | `blender` | Python scripts that model everything in `public/models` and paint the shared surface textures. Blender exports to `blender/out` (not in git) and `tools/pack_models.mjs` shrinks that into the files the game downloads. |
 | `tools` | Development helpers |
 
-Handy while tuning (`npm run dev` must be running for the first three):
+Handy while tuning (`npm run dev` must be running for the first four):
 
 - `node tools/play.mjs ride:MESA_MAIN wait:8 shot:look` plays an event on autopilot and saves a picture to `.shots/`.
 - `node tools/look.mjs MESA_HEAT test van fan_a grandstand` photographs models where they stand in the game.
+- `node tools/pictures.mjs` retakes the pictures in the main README. Add names to take only some, such as `kick pine`.
 - `node tools/gpucost.mjs PINE_RIDGE HIGH 1920x1080` shows what each part of a frame costs.
 - `tools/raceall.ts` runs every event headless. `tools/keysim.ts` rides like a person on a keyboard, for checking difficulty. Bundle either with `npx esbuild tools/keysim.ts --bundle --platform=node --format=esm --outfile=.shots/keysim.mjs`, then run it with `node`.
-
 - `node tools/loadtime.mjs` times a first visit, a second visit and a race on each track. Add `--profile` to see what the page was busy with.
 - Add `?shaders` to the address while editing shaders, or mistakes in them are not reported.
 
@@ -78,7 +91,9 @@ Handy while tuning (`npm run dev` must be running for the first three):
 
 Everything slow happens at the same time: up to four workers build the land and ground (`src/world/loader.ts`), models download, and shaders compile using stand-ins for a scene that does not exist yet (`src/render/standins.ts`). A new kind of material should get a stand-in too; without one it still works, but its shader compiles when it is first drawn. While the menu is up, the next event's ground, the night shaders and the other tracks are made ready.
 
-Progress is kept in the browser's local storage. Saves from the Godot version are not read.
+## Saves
+
+Progress is kept in the browser's local storage, so clearing site data erases it. Settings, Riding has *Download save* and *Load save* to keep a copy or move to another browser. The file holds the career, settings and best-run ghosts, and is checked before anything is replaced. The code is in `src/game/save.ts` (`packSave`, `readSave`, `restoreSave`). Saves from the Godot version are not read.
 
 ## Libraries
 

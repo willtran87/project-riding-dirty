@@ -12,7 +12,7 @@ import { WorldLoader, type World } from '../world/loader';
 import { nextEvent, scoreTour, settle, type Outcome } from './career';
 import { Input } from './input';
 import { Paddock } from './paddock';
-import { ASSIST, defaultProfile, saveGhost, saveProfile, wipe, type Profile } from './save';
+import { ASSIST, defaultProfile, packSave, restoreSave, saveGhost, saveProfile, wipe, type Backup, type Profile } from './save';
 import { Session } from './session';
 
 export type State = 'BOOT' | 'MENU' | 'LOADING' | 'RACE' | 'RESULT' | 'REPLAY' | 'PHOTO';
@@ -152,8 +152,8 @@ export class App {
     }
   }
 
-  /** Back to the start line with the menus up. */
-  async toMenu(first = false, from = 0) {
+  /** Back to the start line with the menus up, on the front page unless told otherwise. */
+  async toMenu(first = false, from = 0, open = () => this.ui.home()) {
     const n = ++this.stamp;
     this.endSession();
     this.paddock?.dispose();
@@ -174,7 +174,7 @@ export class App {
     this.state = 'MENU';
     this.audio.intensity(1);
     this.stage.fx.marks.clear();
-    this.ui.home();
+    open();
     void this.lookAhead(n);
   }
 
@@ -184,7 +184,7 @@ export class App {
     this.inTour = tour;
     this.outcome = null;
     this.tourResult = null;
-    p.lastEvent = ev.id;
+    if (!ev.custom) p.lastEvent = ev.id;
     this.save();
     this.endSession();
     this.paddock?.dispose();
@@ -212,7 +212,7 @@ export class App {
     this.stage.res = Math.min(1, this.stage.res + 0.12);
     this.session = new Session(this.stage, this.world!, p, this.input, this.audio, this.hud, {
       event: ev, spec: buildSpec(p.bike, p.fitted[p.bike] ?? [], p.setup, ASSIST[s.assist], L?.manual ?? s.manual), level: s.level, name: p.name, number: p.number,
-      gatePick: mesa && p.weekend.gate !== null ? p.weekend.gate : 6, seed: this.seed++, wetTires: (p.fitted[p.bike] ?? []).includes('MUD_TIRES'),
+      gatePick: mesa && p.weekend.gate !== null ? p.weekend.gate : 6, seed: this.seed++, wetTires: (p.fitted[p.bike] ?? []).includes('MUD_TIRES'), feuds: p.feuds,
     }, this.riders);
     this.session.onOver = () => this.finish();
     this.input.settle();
@@ -312,14 +312,25 @@ export class App {
   /** Render once more and hand the pixels to a download. */
   snapshot(name = 'riding-dirty') {
     this.session?.frame(0);
-    this.stage.canvas.toBlob((b) => {
-      if (!b) return;
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(b);
-      a.download = `${name}.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    }, 'image/png');
+    this.stage.canvas.toBlob((b) => b && this.download(b, `${name}.png`), 'image/png');
+  }
+  private download(b: Blob, name: string) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  /** Hands the rider a copy of everything this browser has stored. */
+  exportSave() {
+    const d = new Date(), two = (n: number) => String(n).padStart(2, '0');
+    this.download(new Blob([packSave(this.profile, d)], { type: 'application/json' }), `riding-dirty-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.json`);
+  }
+  /** Replaces this rider with the one in a save file. False if the browser would not store it. */
+  importSave(b: Backup): boolean {
+    if (!restoreSave(b)) return false;
+    this.adopt(b.profile);
+    return true;
   }
 
   private endSession() {
@@ -328,12 +339,20 @@ export class App {
   }
   eraseAll() {
     wipe();
-    this.profile = defaultProfile();
+    this.adopt(defaultProfile());
+  }
+  private adopt(p: Profile) {
+    const was = this.stage.qualityId;
+    this.endSession();
+    this.profile = p;
+    this.inTour = false;
     this.apply();
     this.save();
     this.riders.get('PLAYER')?.dispose();
     this.riders.delete('PLAYER');
-    void this.toMenu();
+    if (this.quality() !== was) this.stage.setQuality(this.quality());
+    // a different level of detail needs the scene built again
+    void this.toMenu(this.stage.qualityId !== was);
   }
 
   // ------------------------------------------------------------------ loop

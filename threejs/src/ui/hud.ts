@@ -4,7 +4,7 @@ import type { Session } from '../game/session';
 import type { Settings } from '../game/save';
 import { FLOW_COST } from '../sim/bike';
 import { LAUNCH_BAND, type RaceEvent, type Tone } from '../sim/race';
-import { fitMap, h, mapPath, type MapFit } from './dom';
+import { fitMap, h, mapPath, ridersOff, type MapFit } from './dom';
 import { TouchPad } from './touch';
 
 const FLOW_NAME = { SURGE: 'Surge', RAIL: 'Rail', COMPOSE: 'Compose' };
@@ -102,7 +102,7 @@ export class Hud {
     this.root.classList.toggle('calm', !st.motion);
     this.plate.hidden = s.race.solo;
     this.ahead.parentElement!.hidden = s.race.solo;
-    this.lap.hidden = s.race.totalLaps < 2 && ev.medalBy !== 'score' && ev.format !== 'SALVAGE';
+    this.lap.hidden = s.race.totalLaps < 2 && ev.medalBy !== 'score' && ev.format !== 'SALVAGE' && ev.format !== 'TAKEDOWN';
     this.gear.hidden = !s.race.opt.spec.manual;
     this.set(this.unit, st.units === 'KMH' ? 'km/h' : 'mph');
     this.arrow.hidden = ev.format !== 'SALVAGE';
@@ -159,7 +159,9 @@ export class Hud {
   }
   /** Lesson text names default keys; show the rider's own bindings. */
   private keyed(t: string) {
-    return this.input.device === 'keys' ? t.replace('E shifts up, Q shifts down', `${this.input.label('up')} shifts up, ${this.input.label('down')} shifts down`) : t.replace('E shifts up, Q shifts down', this.input.device === 'pad' ? 'RB shifts up, LB shifts down' : 'Use the + and − buttons to shift');
+    const dev = this.input.device;
+    t = t.replace('{kick}', dev === 'touch' ? 'Tap Kick' : `Press ${this.input.label('kick') || 'your kick key'}`);
+    return dev === 'keys' ? t.replace('E shifts up, Q shifts down', `${this.input.label('up')} shifts up, ${this.input.label('down')} shifts down`) : t.replace('E shifts up, Q shifts down', dev === 'pad' ? 'RB shifts up, LB shifts down' : 'Use the + and − buttons to shift');
   }
 
   // ---------------------------------------------------------------- messages
@@ -211,7 +213,7 @@ export class Hud {
       case 'finish': {
         const ev = s.race.opt.event;
         const t = ev.medalBy === 'place' ? (e.place === 1 ? 'You won' : ordinal(e.place)) : ev.medalBy === 'score' ? s.race.style.score.toLocaleString('en') : ev.format === 'LESSON' ? 'Lesson done' : formatTime(s.race.result());
-        this.say({ text: t, sub: ev.medalBy === 'place' ? formatTime(s.race.player.finish) : undefined, tone: 'flag', hold: 4, prio: 9 });
+        this.say({ text: t, sub: ev.format === 'TAKEDOWN' ? ridersOff(s.race.player.downs) : ev.medalBy === 'place' ? formatTime(s.race.player.finish) : undefined, tone: 'flag', hold: 4, prio: 9 });
         break;
       }
     }
@@ -252,17 +254,19 @@ export class Hud {
         this.gapT = 0.25;
         const g = r.gaps();
         for (const [el, x, sign] of [[this.ahead, g.ahead, '−'], [this.behind, g.behind, '+']] as const) {
-          const key = x ? `${x.number}|${x.name}|${x.gap.toFixed(1)}` : '';
+          const val = !x ? '' : ev.format === 'TAKEDOWN' ? String(x.downs) : `${sign}${x.gap.toFixed(1)}`, key = x ? `${x.number}|${x.name}|${val}|${x.mad}` : '';
           if (this.cache.get(el) === key) continue;
           this.cache.set(el, key);
-          el.replaceChildren(...(x ? [h('i', { style: `--c:${x.color}` }, x.number), h('span', x.name.split(' ')[1]), h('b', `${sign}${x.gap.toFixed(1)}`)] : []));
+          this.on(el, 'mad', !!x?.mad);
+          el.replaceChildren(...(x ? [h('i', { style: `--c:${x.color}` }, x.number), h('span', x.name.split(' ')[1]), h('b', val)] : []));
         }
       }
     }
-    const down = ev.format === 'FREESTYLE' ? Math.max(0, (ev.duration ?? 60) - r.time) : r.state === 'GATE' ? 0 : me.finish ?? r.time;
+    const timed = ev.duration !== undefined && r.state !== 'GATE', down = timed ? Math.max(0, ev.duration! - r.time) : r.state === 'GATE' ? 0 : me.finish ?? r.time;
     this.set(this.time, formatTime(down, 1));
-    this.on(this.time, 'hot', ev.format === 'FREESTYLE' && down < 10);
+    this.on(this.time, 'hot', timed && down < 10);
     if (ev.format === 'FREESTYLE') this.set(this.lap, `${r.style.score.toLocaleString('en')} points`);
+    else if (ev.format === 'TAKEDOWN') this.set(this.lap, ridersOff(me.downs));
     else if (ev.format === 'SALVAGE') this.set(this.lap, `${r.crates.filter((c) => c.got).length} of ${r.crates.length} crates`);
     else if (r.totalLaps > 1) this.set(this.lap, `Lap ${me.lap} of ${r.totalLaps}`);
     const d = s.ghostDelta;
@@ -376,22 +380,22 @@ export class Hud {
     g.strokeStyle = '#f6f4ec';
     g.lineWidth = 6;
     g.stroke(this.path);
-    const c = s.world.course, st = c.pointAt(c.finishS, 0, { x: 0, z: 0 });
+    const c = s.world.course, st = c.pointAt(s.race.opt.event.reverse ? c.startS : c.finishS, 0, { x: 0, z: 0 });
     g.fillStyle = '#e4322b';
     g.fillRect(st.x * f.k + f.x - 7, st.z * f.k + f.y - 7, 14, 14);
-    const dot = (x: number, z: number, col: string, r: number) => {
+    const dot = (x: number, z: number, col: string, r: number, mad = false) => {
       g.beginPath();
       g.arc(clamp(x * f.k + f.x, 10, 310), clamp(z * f.k + f.y, 10, 310), r, 0, 6.3);
       g.fillStyle = col;
       g.fill();
-      g.lineWidth = 3;
-      g.strokeStyle = '#10161e';
+      g.lineWidth = mad ? 6 : 3;
+      g.strokeStyle = mad ? '#ff3b30' : '#10161e';
       g.stroke();
     };
     for (const k of s.race.crates) if (!k.got) dot(k.x, k.z, '#ffc61a', 9);
     for (let i = s.race.entrants.length - 1; i >= 0; i--) {
       const e = s.race.entrants[i];
-      if (!e.out) dot(e.bike.x, e.bike.z, i ? (e.rider?.livery.paint ?? '#fff') : '#ffffff', i ? 8 : 13);
+      if (!e.out) dot(e.bike.x, e.bike.z, i ? (e.rider?.livery.paint ?? '#fff') : '#ffffff', i ? 8 : 13, i > 0 && s.race.angry(e));
     }
     const me = s.race.player.bike;
     g.save();

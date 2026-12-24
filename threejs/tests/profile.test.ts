@@ -1,14 +1,15 @@
-import { describe, expect, it } from 'vitest';
-import { EVENTS, findEvent } from '../src/data/events';
-import { buy, lockReason, nextEvent, scoreTour, settle, startTour, TOUR_ROUNDS } from '../src/game/career';
-import { defaultProfile, sanitize } from '../src/game/save';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { customEvent, EVENTS, findEvent, fixCustom, type EventDef } from '../src/data/events';
+import { buy, KNOCK_PAY, lockReason, medalCount, nextEvent, scoreTour, settle, startTour, TOUR_ROUNDS } from '../src/game/career';
+import { defaultProfile, loadGhost, loadProfile, packSave, readSave, restoreSave, sanitize, saveGhost, saveProfile, type Backup } from '../src/game/save';
 import type { Classified, Race } from '../src/sim/race';
 
 /** Just enough of a finished race for settle() to read. */
-function finished(id: string, o: { place?: number; medal?: number; result?: number | null; crashes?: number; score?: number; aborted?: boolean; best?: number } = {}): Race {
-  const event = findEvent(id)!, place = o.place ?? 1;
+type Bump = { id: string; hurt?: number; got?: number };
+function finished(id: string | EventDef, o: { bumps?: Bump[];  place?: number; medal?: number; result?: number | null; crashes?: number; score?: number; aborted?: boolean; best?: number } = {}): Race {
+  const event = typeof id === 'string' ? findEvent(id)! : id, bumps = o.bumps ?? [], place = o.place ?? 1;
   const rows = Array.from({ length: event.rivals + 1 }, (_, i) => ({ id: i + 1 === place ? 'PLAYER' : `R${i}`, name: `R${i}`, place: i + 1, player: i + 1 === place, time: 100 + i, best: 50 })) as unknown as Classified[];
-  return { opt: { event, level: 1 }, classify: () => rows, medal: () => o.medal ?? 3, result: () => (o.result === undefined ? place : o.result), aborted: !!o.aborted, crashes: o.crashes ?? 0, perfects: 0, style: { score: o.score ?? 0 }, topSpeed: 0, entrants: rows, player: { best: o.best ?? null } } as unknown as Race;
+  return { opt: { event, level: 1 }, classify: () => rows, medal: () => o.medal ?? 3, result: () => (o.result === undefined ? place : o.result), aborted: !!o.aborted, crashes: o.crashes ?? 0, perfects: 0, style: { score: o.score ?? 0 }, topSpeed: 0, knockoffs: bumps.reduce((n, b) => n + (b.hurt ?? 0), 0), floored: bumps.reduce((n, b) => n + (b.got ?? 0), 0), entrants: [...rows, ...bumps.map((b) => ({ id: b.id, name: `X ${b.id}`, rider: {}, hurt: b.hurt ?? 0, got: b.got ?? 0 }))], player: { best: o.best ?? null } } as unknown as Race;
 }
 
 describe('saved profile', () => {
@@ -98,5 +99,124 @@ describe('career', () => {
     expect(end).toMatchObject({ done: true, won: true });
     expect(p.cash).toBe(cash + end.prize);
     expect(p.toursWon).toBe(1);
+  });
+});
+
+describe('riding dirty', () => {
+  it('pays for riders kicked off, up to a limit', () => {
+    const pay = (n: number, id: string | EventDef = 'QUARRY_TRAIL') => settle(defaultProfile(), finished(id, { bumps: [{ id: 'TANK', hurt: n }] })).lines.find((l) => l.label.startsWith('Riders kicked off'));
+    expect(pay(0)).toBeUndefined();
+    expect(pay(2)).toMatchObject({ cash: 2 * KNOCK_PAY.cash, rep: 2 * KNOCK_PAY.rep });
+    expect(pay(40)!.cash).toBe(KNOCK_PAY.max * KNOCK_PAY.cash);
+    expect(pay(3, 'LESSON_KICKING')).toBeUndefined();
+  });
+  it('is remembered in the next race, then settled or forgotten', () => {
+    const p = defaultProfile(), race = (id: string, hurt = 0, got = 0) => settle(p, finished('QUARRY_TRAIL', { bumps: [{ id, hurt, got }] }));
+    expect(race('TANK', 1).notes.join()).toMatch(/TANK will be after you/);
+    expect(p.feuds).toEqual({ TANK: 1 });
+    race('TANK', 9);
+    expect(p.feuds.TANK).toBe(3);
+    // someone who was not there keeps their temper
+    race('BRICK', 1);
+    expect(p.feuds).toEqual({ TANK: 3, BRICK: 1 });
+    race('BRICK');
+    expect(p.feuds).toEqual({ TANK: 3 });
+    race('TANK');
+    expect(p.feuds.TANK).toBe(2);
+    expect(race('TANK', 0, 1).notes.join()).toMatch(/TANK are even/);
+    expect(p.feuds).toEqual({});
+  });
+  it('is forgiven in lessons and grudge matches', () => {
+    const p = defaultProfile();
+    for (const id of ['LESSON_KICKING', 'MESA_GRUDGE']) settle(p, finished(id, { bumps: [{ id: 'TANK', hurt: 4 }] }));
+    expect(p.feuds).toEqual({});
+  });
+  it('keeps the most riders kicked off as the grudge match record', () => {
+    const p = defaultProfile();
+    settle(p, finished('MESA_GRUDGE', { result: 3 }));
+    expect(settle(p, finished('MESA_GRUDGE', { result: 5 })).newBest).toBe(true);
+    expect(settle(p, finished('MESA_GRUDGE', { result: 1 })).newBest).toBe(false);
+    expect(p.records.MESA_GRUDGE.best).toBe(5);
+  });
+  it('moves the boot sponsor along', () => {
+    const p = defaultProfile();
+    p.sponsor = 'IRONHIDE';
+    settle(p, finished('QUARRY_TRAIL', { bumps: [{ id: 'TANK', hurt: 1 }] }));
+    expect(p.sponsors.IRONHIDE ?? 0).toBe(0);
+    settle(p, finished('QUARRY_TRAIL', { bumps: [{ id: 'TANK', hurt: 2 }] }));
+    expect(p.sponsors.IRONHIDE).toBe(1);
+  });
+});
+
+describe('custom races', () => {
+  it('pay a little cash and never rep, medals or sponsor steps', () => {
+    const p = defaultProfile(), before = medalCount(p);
+    p.sponsor = 'DUSTLINE';
+    const o = settle(p, finished(customEvent(fixCustom({ track: 'MESA', laps: 3, rivals: 11 })), { bumps: [{ id: 'TANK', hurt: 2 }] }));
+    expect(o.cash).toBeGreaterThan(0);
+    expect(o.cash).toBeLessThan(1200);
+    expect(p.rep).toBe(0);
+    expect(p.sponsors.DUSTLINE ?? 0).toBe(0);
+    expect(medalCount(p)).toEqual(before);
+  });
+  it('remember the last one set up, whatever was stored', () => {
+    const p = defaultProfile();
+    p.custom = fixCustom({ track: 'PINE', weather: 'STORM', reverse: true, rivals: 5 });
+    expect(sanitize(JSON.parse(JSON.stringify(p))).custom).toEqual(p.custom);
+    expect(sanitize({ custom: { track: 'MOON', laps: 'many' } }).custom).toEqual(fixCustom());
+  });
+});
+
+describe('save files', () => {
+  const pose = btoa('0'.repeat(520)), ghost = JSON.stringify({ time: 60, splits: [0, 1], pose });
+  let store: Map<string, string>, full = false;
+  beforeEach(() => {
+    store = new Map();
+    full = false;
+    const api = { getItem: (k: string) => store.get(k) ?? null, removeItem: (k: string) => void store.delete(k), setItem: (k: string, v: string) => { if (full && k.endsWith('profile') && v.includes('Borrowed')) throw new Error('full'); store.set(k, v); } };
+    // Object.keys(localStorage) lists what is stored
+    vi.stubGlobal('localStorage', new Proxy(api, { ownKeys: () => [...store.keys()], getOwnPropertyDescriptor: (_, k) => (store.has(String(k)) ? { enumerable: true, configurable: true, value: store.get(String(k)) } : undefined) }));
+  });
+  const rich = () => {
+    const p = defaultProfile();
+    Object.assign(p, { name: 'Borrowed', cash: 9000, rep: 123, feuds: { TANK: 2 } });
+    p.records.MESA_HEAT = { best: 180, medal: 3, place: 1, runs: 4 };
+    p.settings.units = 'MPH';
+    return sanitize(p);
+  };
+  it('carry everything to another browser', () => {
+    saveGhost('MESA_HEAT', ghost);
+    const p = rich(), text = packSave(p, new Date('2026-12-24T10:00:00Z'));
+    store.clear();
+    saveGhost('PINE_RIDGE', ghost);
+    const b = readSave(text) as Backup;
+    expect(b.profile).toEqual(p);
+    expect(b.saved?.toISOString()).toBe('2026-12-24T10:00:00.000Z');
+    expect(restoreSave(b)).toBe(true);
+    expect(loadProfile()).toEqual(p);
+    expect(loadGhost('MESA_HEAT')).toBe(ghost);
+    // the old rider's ghosts go with them
+    expect(loadGhost('PINE_RIDGE')).toBeNull();
+  });
+  it('say what is wrong with a file that cannot be used', () => {
+    const good = JSON.parse(packSave(rich()));
+    for (const [text, why] of [['', /not a Riding Dirty save/], ['{"a":1}', /not a Riding Dirty save/], ['null', /not a Riding Dirty save/], [JSON.stringify({ ...good, v: 99 }), /newer version/], [JSON.stringify({ ...good, profile: { cash: 'lots' } }), /damaged/], [JSON.stringify({ ...good, profile: null }), /damaged/]] as const)
+      expect(readSave(text), text.slice(0, 40)).toMatch(why);
+  });
+  it('drop ghosts that would not play', () => {
+    const good = JSON.parse(packSave(rich()));
+    const b = readSave(JSON.stringify({ ...good, ghosts: { A: 'junk', '../x': ghost, B: ghost, C: 5 } })) as Backup;
+    expect(Object.keys(b.ghosts)).toEqual(['B']);
+  });
+  it('change nothing when the browser is full', () => {
+    const mine = defaultProfile();
+    mine.cash = 77;
+    saveProfile(mine);
+    saveGhost('PINE_RIDGE', ghost);
+    const b = readSave(packSave(rich())) as Backup;
+    full = true;
+    expect(restoreSave(b)).toBe(false);
+    expect(loadProfile().cash).toBe(77);
+    expect(loadGhost('PINE_RIDGE')).toBe(ghost);
   });
 });
