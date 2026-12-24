@@ -7,7 +7,7 @@ import { fetchModel, restoreScene } from './unpack';
 /** Palette slots shared by the bike and rider shader. Order matters. */
 export const SLOTS = [
   'paint1', 'paint2', 'paint3', 'plastic', 'rubber', 'engine', 'alloy', 'frame', 'anodized', 'steel', 'titanium', 'seat', 'plate',
-  'jersey', 'jersey2', 'pants', 'pants2', 'boot', 'boot2', 'glove', 'helmet', 'helmet2', 'goggle', 'lens',
+  'jersey', 'jersey2', 'pants', 'pants2', 'boot', 'boot2', 'glove', 'helmet', 'helmet2', 'goggle', 'lens', 'strap', 'peak',
 ] as const;
 export type Slot = (typeof SLOTS)[number];
 

@@ -2,18 +2,26 @@ import * as THREE from 'three';
 import { clamp, damp, lerp, sat, smooth } from '../core/math';
 import { COM_H, SAG } from '../sim/bike';
 import { POSE as P, TRICKS, type Pose } from '../sim/pose';
-import { pickLod, type Assets, type Part } from './assets';
+import { pickLod, SLOTS, type Assets, type Part, type Slot } from './assets';
 import { GLOBALS } from './chunks';
-import { liveryTexture, paletteFor, PLATE_SLOT, type Livery } from './livery';
+import { gearDetail, gearTexture } from './gear';
+import { liveryTexture, paletteFor, PRINTED, type Livery } from './livery';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const t1 = V(), t2 = V(), t3 = V(), t4 = V(), q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), e1 = new THREE.Euler(), m1 = new THREE.Matrix4(), m2 = new THREE.Matrix4();
 const AXLE_F = V(0, 0.352, -0.74), PIVOT = V(0, 0.405, 0.13);
 
-/** Palette-driven paint, cloth and metal with dirt that builds up over a race. */
-export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean) {
+interface Paint {
+  m: THREE.MeshStandardMaterial;
+  map: THREE.Texture;
+  u: { uPal: { value: THREE.Vector4[] }; uMet: { value: number[] }; uAtlas: { value: THREE.Texture }; uDetail: { value: THREE.Texture }; uDirt: { value: number }; uDirtCol: { value: THREE.Color }; uGhost: { value: number } };
+}
+const is = (...s: Slot[]) => '(' + s.map((n) => `vSlot == ${SLOTS.indexOf(n)}`).join(' || ') + ')';
+
+/** Palette-driven paint, cloth and metal with dirt that builds up over a race. The rider shares everything with the bike but the picture. */
+export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean, bike?: Paint): Paint {
   const pal = paletteFor(l);
-  const u = { uPal: { value: pal.A }, uMet: { value: pal.B }, uAtlas: { value: map }, uDirt: { value: 0.12 }, uDirtCol: { value: new THREE.Color(0x6b4a2e) }, uGhost: { value: ghost ? 1 : 0 } };
+  const u: Paint['u'] = bike ? { ...bike.u, uAtlas: { value: map } } : { uPal: { value: pal.A }, uMet: { value: pal.B }, uAtlas: { value: map }, uDetail: { value: gearDetail() }, uDirt: { value: 0.12 }, uDirtCol: { value: new THREE.Color(0x6b4a2e) }, uGhost: { value: ghost ? 1 : 0 } };
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0, transparent: ghost, depthWrite: !ghost, opacity: ghost ? 0.3 : 1 });
   m.customProgramCacheKey = () => 'bike';
   m.onBeforeCompile = (s) => {
@@ -24,14 +32,19 @@ export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean) {
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
         flat varying int vSlot; varying vec2 vAtlas; varying vec3 vObj; varying vec3 vON;
-        uniform vec4 uPal[${pal.A.length}]; uniform float uMet[${pal.B.length}]; uniform sampler2D uAtlas; uniform float uDirt, uWet, uGhost; uniform vec3 uDirtCol;
+        uniform vec4 uPal[${pal.A.length}]; uniform float uMet[${pal.B.length}]; uniform sampler2D uAtlas, uDetail; uniform float uDirt, uWet, uGhost; uniform vec3 uDirtCol;
+        float rise(vec2 q, vec2 x, vec2 y, float knit) { return textureGrad(uDetail, q, x, y).r * 2.4 + knit * .1 * sin(q.x * 3500.) * sin(q.y * 3500.); }
         float h31(vec3 p) { p = fract(p * .3183 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
         float n31(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f);
           return mix(mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x), mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y), mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x), mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
       .replace('#include <color_fragment>', `
         vec4 pal = uPal[vSlot]; float met = uMet[vSlot]; float rgh = pal.a; vec3 base = pal.rgb;
-        if (vSlot == ${PLATE_SLOT}) base = texture2D(uAtlas, vAtlas).rgb;
-        float ao = vColor.r;
+        vec2 aX = dFdx(vAtlas), aY = dFdy(vAtlas);
+        bool cloth = ${is('jersey', 'pants')};
+        if (${PRINTED.map((i) => `vSlot == ${i}`).join(' || ')}) base = textureGrad(uAtlas, vAtlas, aX, aY).rgb;
+        // mirrored lens: the colour turns with the angle
+        if (${is('lens')}) { float f = 1. - abs(dot(normalize(vNormal), normalize(vViewPosition))); base = mix(base, base.brg * 1.1 + .05, smoothstep(.1, .7, f + (vObj.y - 1.65) * 3.)); }
+        float ao = ${is('lens')} ? 1. : vColor.r;
         float dn = n31(vObj * 9.) * .6 + n31(vObj * 31.) * .4;
         float dk = smoothstep(1. - uDirt, 1.25 - uDirt * .8, dn + .18 * (1. - clamp(vObj.y, 0., 1.4) / 1.4) + .12 * (1. - ao));
         base = mix(base, uDirtCol * (.7 + .5 * dn), dk * .86); rgh = mix(rgh, .95, dk); met *= 1. - dk;
@@ -39,6 +52,20 @@ export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean) {
         diffuseColor.rgb = base * mix(.35, 1., ao);`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(rgh, .05, 1.);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = met;')
+      .replace('#include <normal_fragment_maps>', `
+        if (cloth) {
+          // seams, ribs and the knit itself, which fades before it can shimmer
+          float knit = 1. - smoothstep(.25, .6, max(length(aX), length(aY)) * 560.);
+          vec2 dh = vec2(rise(vAtlas + aX, aX, aY, knit), rise(vAtlas + aY, aX, aY, knit)) - rise(vAtlas, aX, aY, knit);
+          vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition), r1 = cross(sy, normal), r2 = cross(normal, sx); float det = dot(sx, r1);
+          normal = normalize(abs(det) * normal - .0022 * sign(det) * (dh.x * r1 + dh.y * r2));
+        }`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        if (cloth || ${is('jersey2', 'glove', 'strap')}) {
+          // short fibres catch the light around the edges
+          float rim = pow(1. - saturate(dot(normal, normalize(vViewPosition))), 3.);
+          reflectedLight.indirectDiffuse *= 1. + .7 * rim; reflectedLight.directDiffuse *= 1. + .35 * rim;
+        }`)
       .replace('#include <aomap_fragment>', 'reflectedLight.indirectSpecular *= ao * ao; reflectedLight.indirectDiffuse *= ao;')
       .replace('#include <opaque_fragment>', `if (uGhost > .5) { float fr = pow(1. - abs(dot(normalize(vNormal), normalize(vViewPosition))), 2.); outgoingLight = vec3(.25, .85, .8) * (.35 + 1.6 * fr); diffuseColor.a = .16 + .55 * fr; }
         #include <opaque_fragment>`);
@@ -103,7 +130,8 @@ export class BikeView {
   private readonly restPos = {} as Record<BoneName, THREE.Vector3>;
   private readonly rake: THREE.Quaternion;
   private readonly forkRest: THREE.Vector3;
-  private mat: ReturnType<typeof bikeMaterial>;
+  private mat: Paint;
+  private gear: Paint;
   private cur = body();
   private tgt = body();
   private lod = 0;
@@ -120,6 +148,7 @@ export class BikeView {
 
   constructor(assets: Assets, livery: Livery, private readonly opts: { ghost?: boolean; texSize?: number } = {}) {
     this.mat = bikeMaterial(livery, liveryTexture(livery, opts.texSize ?? 1024), !!opts.ghost);
+    this.gear = bikeMaterial(livery, gearTexture(livery, this.gearSize()), !!opts.ghost, this.mat);
     const A = assets.bike;
     const mk = (n: string, parent: THREE.Object3D) => {
       const mesh = new THREE.Mesh(A[n].geo, this.mat.m);
@@ -160,7 +189,7 @@ export class BikeView {
     });
     // bones live flat in chassis space, so the bind pose is a pure translation
     const inv = R.bones.map((b) => new THREE.Matrix4().makeTranslation(V().setFromMatrixPosition(b.world).negate()));
-    this.rider = new THREE.SkinnedMesh(R.geo, this.mat.m);
+    this.rider = new THREE.SkinnedMesh(R.geo, this.gear.m);
     this.rider.frustumCulled = false;
     this.rider.castShadow = !opts.ghost;
     this.rider.receiveShadow = !opts.ghost;
@@ -170,11 +199,18 @@ export class BikeView {
     if (opts.ghost) this.root.traverse((o) => (o.renderOrder = 5));
   }
 
+  /** Clothes hold lettering that is seen from close by, so they get more pixels than the bike. */
+  private gearSize() {
+    return (this.opts.texSize ?? 1024) * (this.opts.ghost ? 1 : 2);
+  }
   setLivery(l: Livery) {
     this.mat.map.dispose();
-    const map = liveryTexture(l, this.opts.texSize ?? 1024), pal = paletteFor(l);
+    this.gear.map.dispose();
+    const map = liveryTexture(l, this.opts.texSize ?? 1024), gear = gearTexture(l, this.gearSize()), pal = paletteFor(l);
     this.mat.map = map;
     this.mat.u.uAtlas.value = map;
+    this.gear.map = gear;
+    this.gear.u.uAtlas.value = gear;
     this.mat.u.uPal.value = pal.A;
     this.mat.u.uMet.value = pal.B;
   }
@@ -464,6 +500,8 @@ export class BikeView {
   dispose() {
     this.mat.m.dispose();
     this.mat.map.dispose();
+    this.gear.m.dispose();
+    this.gear.map.dispose();
     this.rider.skeleton.dispose();
   }
 }
