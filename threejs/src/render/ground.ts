@@ -14,11 +14,13 @@ interface Pal {
   sand: number;
   /** How much living ground cover there is off the track. */
   cover: number;
+  /** Drill marks down the rock faces. */
+  cut: number;
 }
 const PAL: Record<TrackId, Pal> = {
-  QUARRY: { dirt: [0x5a412d, 0x8b6748, 0xb8946c], line: 0x4c3524, off: [0x7a634a, 0xa38d6e], grass: [0x5f6433, 0x8c8447], rock: [0x6d6257, 0x9c8f7e, 0xb8a78d], sand: 0xc9a473, cover: 0.34 },
-  PINE: { dirt: [0x35281e, 0x57432f, 0x7f664a], line: 0x2b2018, off: [0x3f3222, 0x5b4a30], grass: [0x2c3d1a, 0x55652c], rock: [0x4f5350, 0x767b75, 0x959a90], sand: 0x8a7453, cover: 0.8 },
-  MESA: { dirt: [0x6f3a22, 0xa35d38, 0xcb8a5e], line: 0x5c301c, off: [0xa86440, 0xc98d64], grass: [0x7f7a3f, 0xa9984f], rock: [0x7c3d23, 0xb06238, 0xcf8a58], sand: 0xdca169, cover: 0.12 },
+  QUARRY: { dirt: [0x553a26, 0x85603f, 0xb08a60], line: 0x48311f, off: [0x74644c, 0x9c8a6c], grass: [0x5f6433, 0x8c8447], rock: [0x8a7356, 0xc0a47c, 0xdfcaa4], sand: 0xc9a473, cover: 0.34, cut: 1 },
+  PINE: { dirt: [0x35281e, 0x57432f, 0x7f664a], line: 0x2b2018, off: [0x3f3222, 0x5b4a30], grass: [0x2c3d1a, 0x55652c], rock: [0x4f5350, 0x767b75, 0x959a90], sand: 0x8a7453, cover: 0.8, cut: 0 },
+  MESA: { dirt: [0x66331d, 0x98522f, 0xc27e52], line: 0x552b18, off: [0xb0714b, 0xd29c74], grass: [0x7f7a3f, 0xa9984f], rock: [0x743a24, 0xa45a38, 0xc4825a], sand: 0xdca169, cover: 0.12, cut: 0 },
 };
 
 /** Index buffers for every LOD of an N x N grid with a skirt ring. */
@@ -48,21 +50,31 @@ function lodIndices(N: number, steps: number[]) {
   });
 }
 
+/** Most floodlights any course has. */
+const LAMP_MAX = 24;
+
 export function groundMaterial(uniforms: Record<string, THREE.IUniform>) {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
   m.customProgramCacheKey = () => 'ground';
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms);
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aT; attribute vec4 aK; varying vec4 vT; varying vec4 vK; varying vec3 vW; varying vec3 vWN;')
-      .replace('#include <fog_vertex>', '#include <fog_vertex>\nvT = aT; vK = aK; vW = (modelMatrix * vec4(transformed, 1.)).xyz; vWN = normal;');
+      .replace('#include <common>', `#include <common>\nattribute vec4 aT; attribute vec4 aK; uniform vec4 uLamps[LAMPS]; uniform vec2 uLampTo[LAMPS]; uniform int uLampN; varying vec3 vLamp; varying vec4 vT; varying vec4 vK; varying vec3 vW; varying vec3 vWN;`.replaceAll('LAMPS', String(LAMP_MAX)))
+      .replace('#include <fog_vertex>', `#include <fog_vertex>\nvT = aT; vK = aK; vW = (modelMatrix * vec4(transformed, 1.)).xyz; vWN = normal; vLamp = vec3(0.);
+      for (int i = 0; i < LAMPS; i++) {
+        if (i >= uLampN) break;
+        vec3 l = uLamps[i].xyz - vW; float d = length(l); l /= d;
+        vec3 ax = normalize(vec3(uLamps[i].x - uLampTo[i].x, 13.5, uLamps[i].z - uLampTo[i].y));
+        float w = max(0., 1. - pow(d / 130., 4.));
+        vLamp += uLamps[i].w * pow(d, -.45) * w * w * smoothstep(.435, .986, dot(l, ax)) * max(0., dot(normal, l));
+      }`.replaceAll('LAMPS', String(LAMP_MAX)));
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', '#include <common>\n' + PARS)
       .replace('#include <map_fragment>', BODY)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
       .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gN, 0.)).xyz);')
       .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace('getSunLightInfo( sunLight, directLight );', 'getSunLightInfo( sunLight, directLight ); directLight.color *= vT.z * mix(1., vT.w, smoothstep(uFar * .8, uFar, vFogDepth));'))
-      .replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse *= gAO; reflectedLight.indirectSpecular *= gAO;');
+      .replace('#include <aomap_fragment>', 'reflectedLight.directDiffuse += vLamp * vec3(1., .81, .565) * diffuseColor.rgb * RECIPROCAL_PI; reflectedLight.indirectDiffuse *= gAO; reflectedLight.indirectSpecular *= gAO;');
   };
   return m;
 }
@@ -91,9 +103,19 @@ export class Ground {
       uH: { value: tex.height }, uNA: { value: tex.nrmA }, uNB: { value: tex.nrmB },
       cD0: col(p.dirt[0]), cD1: col(p.dirt[1]), cD2: col(p.dirt[2]), cLine: col(p.line), cO0: col(p.off[0]), cO1: col(p.off[1]),
       cG0: col(p.grass[0]), cG1: col(p.grass[1]), cR0: col(p.rock[0]), cR1: col(p.rock[1]), cR2: col(p.rock[2]), cS: col(p.sand),
-      uHw: { value: terrain.course.hw }, uCover: { value: p.cover }, uWet: GLOBALS.uWet, uTime: GLOBALS.uTime, uFar: { value: 170 },
+      uHw: { value: terrain.course.hw }, uCover: { value: p.cover }, uCut: { value: p.cut }, uWet: GLOBALS.uWet, uTime: GLOBALS.uTime, uFar: { value: 170 },
+      uLamps: { value: Array.from({ length: LAMP_MAX }, () => new THREE.Vector4()) }, uLampTo: { value: Array.from({ length: LAMP_MAX }, () => new THREE.Vector2()) }, uLampN: { value: 0 },
     };
     this.material = groundMaterial(this.uniforms);
+  }
+
+  /** Floodlights too far off to be real lights still light the dirt under them. `share` is how much of each is left to draw here. */
+  setLamps(lamps: { x: number; y: number; z: number; tx: number; tz: number }[], share: (i: number) => number) {
+    const n = (this.uniforms.uLampN.value = Math.min(LAMP_MAX, lamps.length)), at = this.uniforms.uLamps.value as THREE.Vector4[], to = this.uniforms.uLampTo.value as THREE.Vector2[];
+    for (let i = 0; i < n; i++) {
+      at[i].set(lamps[i].x, lamps[i].y, lamps[i].z, share(i));
+      to[i].set(lamps[i].tx, lamps[i].tz);
+    }
   }
 
   /** Put up the finished tiles. */
@@ -141,10 +163,10 @@ export class Ground {
 }
 
 const PARS = /* glsl */ `
-varying vec4 vT; varying vec4 vK; varying vec3 vW; varying vec3 vWN;
+varying vec4 vT; varying vec4 vK; varying vec3 vW; varying vec3 vWN; varying vec3 vLamp;
 uniform sampler2D uH, uNA, uNB;
 uniform vec3 cD0, cD1, cD2, cLine, cO0, cO1, cG0, cG1, cR0, cR1, cR2, cS;
-uniform float uHw, uCover, uWet, uTime, uFar;
+uniform float uHw, uCover, uCut, uWet, uTime, uFar;
 float gRough; vec3 gN; float gAO;
 float gs(float x, float w) { x /= w; return exp(-x * x); }
 float ruts(float a, float n1, float n2) {
@@ -163,7 +185,7 @@ const BODY = /* glsl */ `
   vec4 nA = texture2D(uNA, P * .37) * 2. - 1., nA2 = texture2D(uNA, P * 1.13 + .5) * 2. - 1., nA3 = texture2D(uNA, P * .093) * 2. - 1.;
   vec4 nB = texture2D(uNB, P * .41) * 2. - 1.;
   float macro = hC.g * .55 + hB.g * .45;
-  float ad = abs(vT.x);
+  float ad = vT.x;
   float edge = (hB.r - .5) * 2.2 + (hA.g - .4) * .9;
   float track = 1. - smoothstep(uHw - .1, uHw + .9, ad + edge * .8);
   float shoulder = (1. - track) * (1. - smoothstep(uHw + 1.9, uHw + 4.6, ad + edge * 1.6));
@@ -217,6 +239,13 @@ const BODY = /* glsl */ `
     rockN = vec3(0., nx.y, nx.x) * w.x + vec3(ny.x, 0., ny.y) * w.y + vec3(nz.x, nz.y, 0.) * w.z;
     float band = texture2D(uH, vec2(vW.y * .05 + hC.r * .15, .37)).r * .6 + texture2D(uH, vec2(vW.y * .21, .11)).r * .4;
     rockC = mix(cR0, cR1, smoothstep(.2, .65, r.b)); rockC = mix(rockC, cR2, smoothstep(.45, .7, band) * .7); rockC *= .62 + .55 * r.b;
+    if (uCut > 0.) {
+      // half-round scars left by the blast holes, on the clean parts of a face
+      bool ex = abs(N.x) > abs(N.z);
+      float c = fract((ex ? vW.z : vW.x) / 1.9 + hC.b * .3) - .5, k = uCut * smoothstep(.3, .55, steep) * smoothstep(.36, .56, hC.g + (hB.g - .5) * .5) * midK, l = exp(-c * c * 170.) * k;
+      rockC *= 1. - .3 * l;
+      rockN += (ex ? vec3(0., 0., 1.) : vec3(1., 0., 0.)) * c * l * 9.;
+    }
   }
   vec3 col = mix(off, dirt, max(track, 0.));
   col = mix(col, rockC, rk);
@@ -234,7 +263,7 @@ const BODY = /* glsl */ `
   if (abs(rutD) > .001 && dist < 220.) {
     // tilt across the lane: world-space gradient of the (piecewise linear) lateral coordinate
     vec3 dpx = dFdx(vW), dpy = dFdy(vW), r1 = cross(dpy, N), r2 = cross(N, dpx); float det = dot(dpx, r1);
-    vec3 g = (dFdx(vT.x) * r1 + dFdy(vT.x) * r2) / (abs(det) < 1e-9 ? 1e-9 : det);
+    vec3 g = (dFdx(vT.y) * r1 + dFdy(vT.y) * r2) / (abs(det) < 1e-9 ? 1e-9 : det);
     n -= g / max(length(g), 1e-4) * clamp(rutD * .07, -.75, .75);
   }
   n = normalize(n);
@@ -242,14 +271,14 @@ const BODY = /* glsl */ `
   // ---- water on the ground
   float flat_ = smoothstep(.06, .012, steep);
   float damp_ = max(uWet, mud * .75);
-  float pud = smoothstep(.5, .36, macro + (hA.g - .45) * .22 - mud * .1) * flat_ * max(smoothstep(.45, 1., uWet) * .95, mud * .85) * (1. - rk) * (track * .7 + .3);
+  float pud = smoothstep(.5, .36, macro + (hA.g - .45) * .22 + mud * mix(.05, -.1, uWet)) * flat_ * max(smoothstep(.45, 1., uWet) * .95, mud * .85) * (1. - rk) * (track * .7 + .3);
   col *= mix(1., .52, damp_ * (1. - pud * .5));
-  col = mix(col, col * .42, pud);
+  col = mix(col, col * mix(.75, .42, uWet), pud);
   gRough = mix(.96, .58, damp_ * (1. - cover * .6)); gRough = mix(gRough, .82, groove * track * .5 * (1. - uWet)); gRough = mix(gRough, .06, pud);
   if (pud > .01) { vec2 rp = (texture2D(uNA, P * .55 + uTime * vec2(.07, .05)).xy + texture2D(uNA, P * .8 - uTime * vec2(.06, -.08)).xy - 1.) * .12 * (.4 + uWet) * nearK; n = normalize(mix(n, vec3(rp.x, 1., rp.y), pud)); }
   gN = n;
   gAO = mix(1., .55 + .6 * hA.g, .65 * midK) * (1. + rutH * .5);
-  gAO *= mix(.62, 1., vT.w);
+  gAO *= mix(.62, 1., vT.w) * (1. - .5 * pud * (1. - uWet)); // muddy water does not mirror a clear sky
   diffuseColor.rgb = col;
 }
 `;

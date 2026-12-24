@@ -146,6 +146,18 @@ for x in (-2.44, 2.44):
     beam((x, -0.11, 1.45), (x, -0.11, 3.55), 0.09, 0.07, "lwood", 0.01)
 end("board", 0)
 
+# corner arrows: a stiff panel on two posts, braced behind
+for x in (-0.72, 0.72):
+    bar((x, 0.03, -2.0), (x, 0.03, 1.36), 0.03, "white", 8)  # deep enough to stand behind a bank
+    A("black", cyl((x, 0.03, 1.36), (x, 0.03, 1.385), 0.034, seg=8))
+    bar((x, 0.03, 0.95), (x, 0.8, -2.0), 0.018, "steel", 6)
+A("black", box((0, -0.004, 0.94), (2.06, 0.02, 0.8)), bevel=0.012)
+sheet([[V((-1.0 + 0.5 * i, -0.018, 0.565 + 0.25 * j)) for j in range(4)] for i in range(5)], lambda p: ((p.x + 1.0) / 2.0, (p.z - 0.565) / 0.75), solid=0)
+for x in (-0.72, 0.72):
+    for z in (0.62, 1.26):
+        A("steel", cyl((x, -0.03, z), (x, -0.015, z), 0.018, seg=8))
+end("arrow", 0)
+
 A("orange", box((0, 0, 0.018), (0.38, 0.38, 0.036)), bevel=0.012)
 A("orange", lathe([(0.15, 0.03), (0.135, 0.05), (0.03, 0.55), (0.024, 0.565), (0.0, 0.565)], (0, 0, 0), 18, "z"))
 for z0, z1 in ((0.2, 0.33), (0.4, 0.47)):
