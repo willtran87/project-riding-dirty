@@ -68,6 +68,7 @@ Custom race on the menu sets the track, kind, direction, laps, rivals and weathe
 | Folder | Contents |
 | --- | --- |
 | `src/sim` | Bike physics, rivals, race rules, tricks and ghosts. Runs at a fixed 120 Hz and never touches the page, so tests drive the same code as the game. |
+| `src/core` | Shared sums: maths, colours, and the automatic resolution that keeps frames on time |
 | `src/world` | Courses, terrain, surfaces and where scenery stands |
 | `src/render` | Ground, plants, bikes and riders, sky, weather, particles, camera, post-processing |
 | `src/audio` | Engine, crowd, effects and music, all synthesised in the browser |
