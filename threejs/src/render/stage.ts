@@ -8,6 +8,7 @@ import { Flora, solidMaterial } from './flora';
 import { Fx } from './fx';
 import { Ground } from './ground';
 import { bakeGround, type GroundTex } from './groundtex';
+import { Pace } from './pace';
 import { compileScene, precompile } from './precompile';
 import { Post, QUALITY, type Quality, type QualityId } from './post';
 import { Props } from './props';
@@ -154,7 +155,7 @@ export class Stage {
   flash = 0;
   /** Resolution multiplier, lowered automatically when frames run long. */
   res = 1;
-  private slow = 0;
+  readonly pace = new Pace();
   private effects: Promise<unknown> = Promise.resolve();
   private readonly amb = new THREE.Color();
 
@@ -214,14 +215,11 @@ export class Stage {
   }
   /** Drop render resolution when the machine cannot hold frame rate. */
   adapt(dt: number) {
-    if (dt > 0.2) return;
-    this.slow = Math.max(0, this.slow + (dt > 1 / 47 ? dt : -dt * 0.5));
-    if (this.slow > 1.6 && this.res > 0.56) {
-      this.res = Math.max(0.55, this.res - 0.12);
-      this.slow = 0;
-      this.renderer.setPixelRatio(this.pixelRatio());
-      this.resize();
-    }
+    const res = this.pace.frame(dt, this.res);
+    if (res === this.res) return;
+    this.res = res;
+    this.renderer.setPixelRatio(this.pixelRatio());
+    this.resize();
   }
 
   resize() {

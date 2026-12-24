@@ -168,7 +168,7 @@ export class Opening {
   frame(real: number) {
     this.clock = performance.now() / 1000;
     if (!this.act || this.over) return;
-    // the band keeps time: drift toward its clock, or jump if a frame took far too long
+    // the band keeps time: drift toward its clock, too gently to see, or jump if a frame took far too long
     const c = this.host.audio.ctx;
     this.t += Math.min(real, 0.1);
     if (this.score && c?.state === 'running') {
@@ -179,7 +179,7 @@ export class Opening {
         this.t0 += off;
         off = 0;
       }
-      this.t = Math.max(0, this.t + (Math.abs(off) > 0.12 ? off : off * 0.08));
+      this.t = Math.max(0, this.t + (Math.abs(off) > 0.12 ? off : clamp(off * 0.08, -0.02 * real, 0.02 * real)));
     }
     if (this.t >= beatsOf(this.act) * BEAT) {
       if (this.act !== ACTS[ACTS.length - 1]) this.ui.dark(true);

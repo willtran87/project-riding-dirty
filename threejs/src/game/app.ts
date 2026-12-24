@@ -429,6 +429,7 @@ export class App {
         this.film?.frame(dt);
         this.stage.adapt(dt);
       } else if (this.state === 'MENU' && this.paddock) this.paddock.frame(dt, this.profile.settings.motion);
+      else if (this.state === 'LOADING') this.stage.pace.rest(dt);
     };
     requestAnimationFrame(step);
   }
