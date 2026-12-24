@@ -46,7 +46,7 @@ export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean, bike
         if (${is('lens')}) { float f = 1. - abs(dot(normalize(vNormal), normalize(vViewPosition))); base = mix(base, base.brg * 1.1 + .05, smoothstep(.1, .7, f + (vObj.y - 1.65) * 3.)); }
         float ao = ${is('lens')} ? 1. : vColor.r;
         float dn = n31(vObj * 9.) * .6 + n31(vObj * 31.) * .4;
-        float dk = smoothstep(1. - uDirt, 1.25 - uDirt * .8, dn + .18 * (1. - clamp(vObj.y, 0., 1.4) / 1.4) + .12 * (1. - ao));
+        float dk = smoothstep(1. - uDirt, 1.25 - uDirt * .8, dn * .9 + .36 * (1. - clamp(vObj.y, 0., 1.5) / 1.5) + .12 * (1. - ao)); // thickest on the boots, flecks on the helmet
         base = mix(base, uDirtCol * (.7 + .5 * dn), dk * .86); rgh = mix(rgh, .95, dk); met *= 1. - dk;
         rgh = mix(rgh, rgh * .55, uWet);
         diffuseColor.rgb = base * mix(.35, 1., ao);`)
@@ -272,8 +272,8 @@ export class BikeView {
       this.pvt = v;
       const n = Math.max(1, Math.ceil(dt * 120)), h = dt / n;
       for (let i = 0; i < n; i++) {
-        this.bobV += (-this.bob * 190 - this.bobV * 17 - (air ? -3 : clamp(ay, -20, 60)) * 0.42) * h;
-        this.bob = clamp(this.bob + this.bobV * h, -0.26, 0.12);
+        this.bobV += (-this.bob * 170 - this.bobV * 15 - (air ? -3 : clamp(ay, -24, 60)) * 0.55) * h;
+        this.bob = clamp(this.bob + this.bobV * h, -0.27, 0.12);
       }
       this.surge = damp(this.surge, ax * 0.008, 7, dt);
       this.sway = damp(this.sway, p[P.ROLL], 6, dt);
@@ -286,10 +286,12 @@ export class BikeView {
     T.look = 0;
     T.hx = 0;
     const lean = p[P.LEAN], brk = p[P.BRK], thr = p[P.THR];
-    // attack position
-    T.hy = 1.13;
-    T.hz = 0.21 + brk * 0.12 - lean * 0.12 - thr * 0.03;
-    T.pitch = 0.8 + brk * -0.1 + lean * 0.16 + thr * 0.08;
+    // attack position: hips back over the seat, chest low, flatter still when flat out. The body stays with the world
+    // while the bike pitches under it, so the rider climbs over the bars going up and hangs off the back coming down.
+    const nose = clamp(p[P.PITCH], -0.7, 0.7), tuck = air ? 0 : sat((v - 17) / 9) * thr;
+    T.hy = 1.18 - tuck * 0.05 - Math.max(0, nose) * 0.06;
+    T.hz = 0.29 + brk * 0.1 - lean * 0.13 - thr * 0.04 - nose * 0.2;
+    T.pitch = 0.98 - brk * 0.06 + lean * 0.14 + thr * 0.06 + tuck * 0.12 + nose * 0.5;
     T.roll = -p[P.ROLL] * 0.42;
     const corner = air ? 0 : sat((Math.abs(st) - 0.3) / 0.4) * sat((26 - v) / 8) * sat(v / 5);
     if (corner > 0) {
@@ -306,11 +308,13 @@ export class BikeView {
     }
     if (air) {
       const a = smooth(0.08, 0.4, p[P.AIR]);
-      T.hy = lerp(T.hy, 1.09, a);
-      T.hz = lerp(T.hz, 0.24, a);
-      T.pitch = lerp(T.pitch, 0.86, a);
+      // soak the bike up on the way over, then reach for the ground
+      const down = sat(-p[P.VY] / 7);
+      T.hy = lerp(T.hy, 1.1 + down * 0.11, a);
+      T.hz = lerp(T.hz, 0.25 + down * 0.07 - nose * 0.16 - lean * 0.08, a);
+      T.pitch = lerp(T.pitch, 1.0 - down * 0.06 + nose * 0.32 + lean * 0.1, a);
       T.roll += p[P.ROLL] * 0.1;
-      T.hx = p[P.ROLL] * 0.12 * a;
+      T.hx = p[P.ROLL] * 0.16 * a;
       T.look = -p[P.ROLL] * 0.3;
       const k = smooth(0.0, 0.28, hold);
       switch (TRICKS[p[P.TRICK]]) {
@@ -413,7 +417,7 @@ export class BikeView {
 
   private solve(p: Pose) {
     const C = this.cur, jig = Math.sin(this.time * 31) * 0.0025 * sat(p[P.RPM]);
-    const hips = V(C.hx, C.hy + this.bob - this.squash * 0.25 + jig, C.hz + this.surge * 1.4);
+    const hips = V(C.hx, C.hy + this.bob - this.squash * 0.4 + jig, C.hz + this.surge * 1.4);
     const pitch = C.pitch - this.bob * 1.2 - this.surge * 2, tw = -p[P.STEER] * 0.1;
     // spine: hips lag behind the chest so the back curves
     const qs = [0.62, 0.9, 1.08].map((f) => new THREE.Quaternion().setFromEuler(e1.set(-pitch * f, C.yaw + tw * f, -C.roll * f, 'YXZ')));
@@ -425,7 +429,7 @@ export class BikeView {
     this.setBone('spine', spine, qS);
     this.setBone('chest', chest, qC);
     // head stays level with the horizon and looks through the turn
-    const hp = clamp(-p[P.PITCH] * 0.5, -0.35, 0.35) - 0.12 - pitch * 0.13;
+    const hp = clamp(-p[P.PITCH] * 0.7, -0.45, 0.45) - 0.12 - pitch * 0.1;
     this.setBone('head', neck, q1.setFromEuler(e1.set(hp, C.look - p[P.STEER] * 0.18, p[P.ROLL] * 0.62 - C.roll * 0.3, 'YXZ')));
     // grips follow the bars
     for (let i = 0; i < 2; i++) {
@@ -435,7 +439,7 @@ export class BikeView {
       const wrist = V(-0.085 * s, 0.028, 0).applyQuaternion(onBar).add(grip);
       const target = wrist.clone().lerp(free, 1 - on);
       const root = ARM[i].root.clone().sub(REST.chest).applyQuaternion(qC).add(chest);
-      const pole = V(0.95 * s, 0.5 - 0.35 * (1 - on), 0.5);
+      const pole = V(1 * s, 0.56 - 0.41 * (1 - on), 0.45);
       this.limb(ARM[i], root, target, pole, i ? 'upperArmL' : 'upperArmR', i ? 'foreArmL' : 'foreArmR');
       const fore = this.bones[i ? 'foreArmL' : 'foreArmR'];
       const hq = on > 0.5 ? onBar : q1.copy(fore.quaternion);

@@ -101,6 +101,33 @@ export class Scenery {
       this.prop(wall, a.x, a.z, a.yaw + r.range(-0.08, 0.08), { v: Math.floor(s / 6) % 2 });
       P.add(a.x, a.z, wall === 'tires' ? 0.36 : 0.62, 0.62, true);
     }
+    // arrow boards round the outside of every sharp corner, turned to whoever is arriving
+    for (let s = s0, from = -1, turn = 0, peak = 0; s <= s1; s++) {
+      const k = s < s1 ? c.sample(c.k, s) : 0, on = Math.abs(k) > 0.014 && (from < 0 || Math.sign(k) === Math.sign(turn));
+      if (on) {
+        if (from < 0) from = s;
+        turn += k;
+        peak = Math.max(peak, Math.abs(k));
+        continue;
+      }
+      if (from >= 0 && Math.abs(turn) > (id === 'PINE' ? 1.2 : 0.7) && peak > 0.022) {
+        const g = -Math.sign(turn), n = Math.abs(turn) > 1.3 && id !== 'PINE' ? 3 : 2, eye = c.pointAt(from - 14, 0, { x: 0, z: 0 });
+        for (let q = 0; q < n; q++) {
+          const at = from + (s - from) * 0.3 + q * 5.2, a = this.beside(at, g * (hw + 6.4), 'in');
+          if (!this.clear(a.x, a.z, hw + 5.4)) continue;
+          // clear of the bank it stands behind
+          let y = this.terrain.height(a.x, a.z);
+          for (let o = 0; o < 5; o++) {
+            const b = this.beside(at, g * (hw + o), 'in');
+            y = Math.max(y, Math.min(y + 1.6, this.terrain.height(b.x, b.z) - 0.3));
+          }
+          this.prop('arrow', a.x, a.z, Math.atan2(eye.x - a.x, eye.z - a.z), { v: turn > 0 ? 1 : 0, y, s: 1.3 });
+          P.add(a.x, a.z, 0.8, 1.3, true);
+        }
+      }
+      from = -1;
+      turn = peak = 0;
+    }
     // jump markers
     for (const f of c.def.features) {
       if (f.type === 'whoops' || f.type === 'dip') continue;
@@ -334,6 +361,17 @@ export class Scenery {
         const steep = 1 - n.y, u = r.next(), far = d > 60;
         const patch = nz.fbm(x / 60, z / 60, 3);
         if (blocked(x, z)) continue;
+        if (id !== 'PINE' && d > hw + 8 && steep < 0.35 && u < 0.75) {
+          // rubble lies where it fell, under the faces
+          const y = T.height(x, z);
+          if (Math.max(T.height(x + 3.6, z), T.height(x - 3.6, z), T.height(x, z + 3.6), T.height(x, z - 3.6)) - y > 2.4) {
+            for (let q = r.int(1, 4); q > 0; q--) {
+              const a = x + r.range(-2.4, 2.4), b = z + r.range(-2.4, 2.4);
+              if (T.height(a, b) < y + 1) this.rock(a, b, r.range(0.25, 0.7) * (q === 1 ? 2 : 1), d);
+            }
+            continue;
+          }
+        }
         if (id === 'PINE') {
           const want = (far ? 0.3 : 0.62) * smooth(-0.55, 0.15, patch) * (1 - smooth(0.25, 0.45, steep)) * (d < hw + 6 ? 0.55 : 1);
           if (u < want) {
@@ -350,7 +388,8 @@ export class Scenery {
             const s = r.range(0.55, 1.05);
             this.plant(r.pick(['pine_a', 'pine_b', 'aspen', 'aspen']), x, z, s, r.range(-0.04, 0.04));
             if (d < 30) P.add(x, z, 0.28 * s, 9, false);
-          } else if (u > 0.9 && !far) this.rock(x, z, r.range(0.35, 1.7) * (d < hw + 7 ? 0.5 : 1), d);
+          } else if (steep > 0.35) continue;
+          else if (u > 0.9 && !far) this.rock(x, z, r.range(0.35, 1.7) * (d < hw + 7 ? 0.5 : 1), d);
           else if (u > 0.965) this.rock(x, z, r.range(0.9, 3.2), d);
           else if (u > 0.76 && steep < 0.3 && d < 70) this.plant('sage', x, z, r.range(0.6, 1.25));
         } else {
@@ -359,7 +398,8 @@ export class Scenery {
             const s = r.range(0.7, 1.35);
             this.plant(k, x, z, s);
             if (d < 30) P.add(x, z, 0.3 * s, 4, false);
-          } else if (u > 0.93 && !far) this.rock(x, z, r.range(0.3, 1.5) * (d < hw + 7 ? 0.5 : 1), d);
+          } else if (steep > 0.35) continue;
+          else if (u > 0.93 && !far) this.rock(x, z, r.range(0.3, 1.5) * (d < hw + 7 ? 0.5 : 1), d);
           else if (u > 0.975) this.rock(x, z, r.range(0.9, 3), d);
           else if (u > 0.55 && steep < 0.3 && patch > -0.3) this.plant('sage', x, z, r.range(0.5, 1.2));
         }

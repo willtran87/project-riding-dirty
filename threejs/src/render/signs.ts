@@ -105,6 +105,21 @@ export function signTexture(kind: string, v: number, course: { name: string; id:
   let t: THREE.Texture;
   switch (kind) {
     case 'banner': t = canvasTex(1024, 256, (c) => brandPanel(c, b, 1024, 256)); break;
+    case 'arrow':
+      t = canvasTex(512, 192, (c) => {
+        c.fillStyle = '#ffc61a';
+        c.fillRect(0, 0, 512, 192);
+        c.fillStyle = '#16191d';
+        // 1 points right, 0 left
+        if (!v) c.setTransform(-1, 0, 0, 1, 512, 0);
+        for (let i = 0; i < 3; i++) {
+          const x = 52 + i * 148;
+          c.beginPath();
+          for (const [a, b] of [[0, 22], [58, 22], [122, 96], [58, 170], [0, 170], [64, 96]]) c.lineTo(x + a, b);
+          c.fill();
+        }
+      });
+      break;
     case 'tuffblock':
       t = canvasTex(512, 256, (c) => {
         c.fillStyle = v % 2 ? '#e4322b' : '#f6f4ec';

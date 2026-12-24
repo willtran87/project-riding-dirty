@@ -197,7 +197,13 @@ export class Hud {
       }
       case 'kick': {
         const me = s.race.player;
-        if (e.down || (e.by !== me && e.to !== me)) break;
+        if (e.by !== me && e.to !== me) break;
+        if (e.down) {
+          // the big banner says it: drop any note about the kick before
+          this.trickT = 0;
+          this.trick.classList.remove('in');
+          break;
+        }
         this.note(e.by === me ? `${last(e.to.name)} is ${e.to.bike.shaken > 0.66 ? 'barely hanging on' : e.to.bike.shaken > 0.33 ? 'shaken' : 'rocked'}` : `${last(e.by.name)} kicked you`, e.by === me ? 'clean' : 'rough');
         break;
       }
@@ -319,7 +325,7 @@ export class Hud {
       const k = r.nearestCrate();
       this.on(this.arrow, 'in', !!k);
       if (k) {
-        const a = Math.atan2(-(k.x - b.x), -(k.z - b.z)), cam = s.stage.camera.matrixWorld.elements, yaw = Math.atan2(cam[8], cam[10]);
+        const a = Math.atan2(-(k.to.x - b.x), -(k.to.z - b.z)), cam = s.stage.camera.matrixWorld.elements, yaw = Math.atan2(cam[8], cam[10]);
         (this.arrow.firstChild as HTMLElement).style.transform = `rotate(${(((yaw - a) * 180) / Math.PI).toFixed(1)}deg)`;
         this.set(this.arrow.lastChild as Element, `${Math.round(k.d)} m`);
       }
