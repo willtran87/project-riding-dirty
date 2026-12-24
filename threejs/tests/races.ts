@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EVENTS } from '../src/data/events';
+import { customEvent, EVENTS, fixCustom } from '../src/data/events';
 import type { TrackId } from '../src/data/tracks';
 import { Ghost, encodeGhost } from '../src/sim/ghost';
 import { capture, POSE, POSE_N, Recorder } from '../src/sim/pose';
@@ -17,10 +17,23 @@ export function raceSuite(track: TrackId) {
         expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
         expect(rows.map((r) => r.place)).toEqual(rows.map((_, i) => i + 1));
         const times = rows.filter((r) => r.time !== null).map((r) => r.time!);
+        if (e.format === 'TAKEDOWN') expect(rows.map((r) => r.downs)).toEqual(rows.map((r) => r.downs).sort((a, b) => b - a));
         if (e.format !== 'ELIMINATION' && !e.airBonus) expect(times).toEqual([...times].sort((a, b) => a - b));
         for (const x of race.entrants) expect([x.bike.x, x.bike.y, x.bike.z, x.bike.yaw, x.bike.speed].every(Number.isFinite), x.id).toBe(true);
         expect(race.crashes, 'a careful rider should stay up').toBeLessThanOrEqual(3);
       });
+  });
+
+  describe(`${track} custom races`, () => {
+    it('can be raced backwards against a field', () => {
+      const e = customEvent(fixCustom({ track, reverse: true, rivals: 5, laps: 1 })), race = makeRace(e), { t } = ride(race), rows = race.classify();
+      expect(race.state).toBe('OVER');
+      expect(t).toBeLessThan(260);
+      expect(rows.filter((r) => r.time !== null)).toHaveLength(6);
+      // nobody wins by turning round at the start
+      expect(Math.min(...rows.map((r) => r.time!))).toBeGreaterThan(40);
+      expect(race.crashes).toBeLessThanOrEqual(3);
+    });
   });
 
   describe(`${track} rules`, () => {

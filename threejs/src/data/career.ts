@@ -126,7 +126,7 @@ export interface SponsorDef {
   name: string;
   blurb: string;
   /** What moves the contract forward. */
-  goal: 'podium' | 'clean' | 'style';
+  goal: 'podium' | 'clean' | 'style' | 'dirty';
   goalText: string;
   payout: number;
 }
@@ -134,6 +134,7 @@ export const SPONSORS: SponsorDef[] = [
   { id: 'DUSTLINE', name: 'Dustline Moto', blurb: 'Parts makers from the quarry side of town. They want results.', goal: 'podium', goalText: 'Finish on the podium', payout: 600 },
   { id: 'WILDBRUSH', name: 'Wildbrush Supply', blurb: 'Trail outfitters. They like riders who bring the bike home straight.', goal: 'clean', goalText: 'Finish without crashing', payout: 450 },
   { id: 'SUNDOWN', name: 'Sundown Racing', blurb: 'Fuel, noise and highlight reels.', goal: 'style', goalText: 'Score 4,000 style in one event', payout: 700 },
+  { id: 'IRONHIDE', name: 'Ironhide Boots', blurb: 'Boots and gloves. They like to see their product put to use.', goal: 'dirty', goalText: 'Kick two riders off in one event', payout: 550 },
 ];
 export const SPONSOR_RANKS = [
   { at: 0, name: 'Prospect' }, { at: 2, name: 'Signed' }, { at: 5, name: 'Factory' }, { at: 9, name: 'Icon' },

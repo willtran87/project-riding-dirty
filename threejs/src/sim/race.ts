@@ -39,6 +39,14 @@ export interface Entrant {
   /** Who kicked them last, and how much longer they will hold it against them. */
   foe: Entrant | null;
   grudge: number;
+  /** 0..3: how badly they want to get the player back for earlier races. */
+  feud: number;
+  /** Riders they have kicked off, and when the last one went down. */
+  downs: number;
+  downAt: number;
+  /** Times the player kicked them off, and times they did it to the player. */
+  hurt: number;
+  got: number;
 }
 
 export type Tone = 'info' | 'good' | 'bad' | 'flag';
@@ -67,6 +75,8 @@ export interface RaceOptions {
   /** Tyre choice softens the wet penalty. */
   wetTires?: boolean;
   autopilot?: boolean;
+  /** Riders holding something against the player from earlier races, 1..3. */
+  feuds?: Record<string, number>;
 }
 
 export interface Classified {
@@ -79,6 +89,8 @@ export interface Classified {
   points: number;
   player: boolean;
   out: boolean;
+  /** Riders they kicked off. */
+  downs: number;
 }
 
 const WET: Partial<Record<WeatherId, number>> = { RAIN: 0.75, STORM: 1, MIST: 0.15 };
@@ -86,6 +98,17 @@ const PACE = [0.755, 0.84, 0.925];
 /** How keen rivals are to kick the player at each level, and how often they do it while the player is off balance. */
 const MEAN = [0.5, 1.5, 2.2];
 const CHEAP = [0.1, 0.35, 0.8];
+const last = (e: { name: string }) => e.name.split(' ')[1] ?? e.name;
+
+/** Who lines up: the invited riders, then anyone with a score to settle, then the rest starting from `k`. */
+export function fieldOf(ev: EventDef, feuds: Record<string, number> = {}, k = 0): Rider[] {
+  const invited = (ev.featured ?? []).map((id) => RIDERS.find((r) => r.id === id)!).filter(Boolean);
+  const angry = RIDERS.filter((r) => feuds[r.id] > 0 && !invited.includes(r)).sort((a, b) => feuds[b.id] - feuds[a.id]);
+  const rest = RIDERS.filter((r) => !invited.includes(r) && !angry.includes(r));
+  return [...invited, ...angry, ...rest.slice(k), ...rest.slice(0, k)].slice(0, ev.rivals);
+}
+/** Riders sure to be in this field who want the player back. */
+export const angryIn = (ev: EventDef, feuds: Record<string, number>) => (ev.format === 'LESSON' || ev.format === 'TAKEDOWN' ? [] : fieldOf(ev, feuds).filter((r) => feuds[r.id] > 0));
 
 /** One running event. No rendering, no DOM: the page and the tests drive it the same way. */
 export class Race {
@@ -161,8 +184,8 @@ export class Race {
       const bike = new Bike(spec, c, terrain, colliders);
       bike.dir = this.dir;
       const d = this.rolling ? 0 : -c.hw + 0.2 + w * (slot + 0.5);
-      // the passing lesson strings its riders out up the road
-      const ahead = L?.goal === 'pass' && row ? 10 + row * 15 : 0;
+      // lessons with traffic string it out up the road
+      const ahead = L?.goal === 'pass' && row ? 10 + row * 15 : L?.goal === 'knock' && row ? 5 + row * 7 : 0;
       const s0 = this.startS - this.dir * (ahead ? -ahead : this.rolling ? 1 + row * 5 : 1.35);
       bike.place(s0, d, this.rolling && L && !L.manual ? 11 : 0);
       if (ev.format === 'SALVAGE') bike.place(s0, 0, 0);
@@ -171,7 +194,7 @@ export class Race {
       driver.lane = d - c.sample(c.line, s0);
       driver.laneTarget = driver.lane;
       const e: Entrant = {
-        id, name, number, rider, bike, driver, profile: c.speedProfile(pace), prog: -1.35, lastS: bike.proj.s, lap: 1, lapStart: 0, laps: [], best: null, place: 1, finish: null, out: 0, drive: 1, driveT: 0, draft: 0, think: this.r.next(), spec, foe: null, grudge: 0,
+        id, name, number, rider, bike, driver, profile: c.speedProfile(pace, this.dir < 0), prog: -1.35, lastS: bike.proj.s, lap: 1, lapStart: 0, laps: [], best: null, place: 1, finish: null, out: 0, drive: 1, driveT: 0, draft: 0, think: this.r.next(), spec, foe: null, grudge: 0, feud: 0, downs: 0, downAt: 0, hurt: 0, got: 0,
       };
       this.entrants.push(e);
       const a = capture(bike, new Float32Array(POSE_N));
@@ -188,7 +211,7 @@ export class Race {
     if (this.rolling) {
       this.state = 'RUN';
       this.gate = 1;
-      for (const e of this.entrants) e.prog = L?.goal === 'pass' ? c.wrap(e.bike.proj.s - this.startS + 5) - 5 : 0;
+      for (const e of this.entrants) e.prog = L?.goal === 'pass' || L?.goal === 'knock' ? c.wrap(e.bike.proj.s - this.startS + 5) - 5 : 0;
     } else {
       this.dropAt = 3.1 + this.r.next() * 1.3;
       this.time = -this.dropAt;
@@ -197,6 +220,12 @@ export class Race {
     this.setGrip();
     this.rank();
     this.lastPlace = this.bestPlace = this.player.place;
+    const angry = opt.feuds ? angryIn(ev, opt.feuds) : [];
+    for (const r of angry) {
+      const e = this.entrants.find((x) => x.id === r.id);
+      if (e) e.feud = Math.min(3, opt.feuds![r.id]);
+    }
+    if (angry.length) this.say(angry.length > 2 ? `${angry.length} riders are after you` : `${angry.map(last).join(' and ')} ${angry.length > 1 ? 'are' : 'is'} after you`, 'bad', 'They remember being kicked off', 3.4, 2);
   }
 
   /** Lessons, freestyle and the salvage hunt start without the gate. */
@@ -206,13 +235,10 @@ export class Race {
   }
 
   private pickField(): Rider[] {
-    const ev = this.opt.event, all = [...RIDERS];
+    const ev = this.opt.event;
     if (!ev.rivals) return [];
-    const first = (ev.featured ?? []).map((id) => all.find((r) => r.id === id)!).filter(Boolean);
-    const rest = all.filter((r) => !first.includes(r));
     // rotate the rest so smaller fields are not always the same faces
-    const k = this.r.int(0, rest.length - 1);
-    return [...first, ...rest.slice(k), ...rest.slice(0, k)].slice(0, ev.rivals);
+    return fieldOf(ev, this.opt.feuds, this.r.int(0, RIDERS.length - 1 - (ev.featured?.length ?? 0)));
   }
 
   private paceOf(r: Rider) {
@@ -336,7 +362,16 @@ export class Race {
     const str = [1.9, 1.25, 0.55][lvl];
     let push = 0;
     if (P.finish === null && !P.out && this.time > 8) push = gap > 18 ? -Math.min(1.9, (gap - 18) / 45) * str : gap < -30 ? Math.min(1.1, (-gap - 30) / 70) : 0;
-    const final = this.time > 0 && e.prog > this.lapLength * this.totalLaps * 0.75;
+    const fight = this.opt.event.format === 'TAKEDOWN', off = this.ahead(P, e);
+    // riders with a score to settle hang around for it; in a grudge match everyone does
+    if (fight) push = off > 5 ? -Math.min(8, (off - 5) * 0.25) : off < -5 ? Math.min(5, (-off - 5) * 0.2) : 0;
+    else if (this.opt.event.lesson?.goal === 'knock') {
+      // one sparring partner comes alongside at a time, the others wait up the road
+      const mate = this.sparring === e, at = off - (mate ? 0.3 : 12);
+      push = clamp(-at * 0.9 + (P.bike.vT - e.bike.vT) * 0.9, -9, 9);
+    }
+    else if (e.feud && this.time > 8 && P.finish === null && Math.abs(off) < 45) push += off > 3 ? -0.45 * e.feud : off < -3 ? 0.35 * e.feud : 0;
+    const final = this.time > 0 && !fight && e.prog > this.lapLength * this.totalLaps * 0.75;
     if (final && (e.id === 'JETT' || e.id === 'MICA')) push += 0.5;
     d.push = push;
     let target = (e.rider?.lane ?? 0) * 0.55;
@@ -355,14 +390,37 @@ export class Race {
       target = block.bike.proj.d - this.course.sample(this.course.line, block.bike.proj.s) + side * (2.1 + (e.rider?.skill.aggression ?? 0.5) * 0.3);
     }
     e.grudge = Math.max(0, e.grudge - 0.2);
-    const foe = e.grudge > 0 ? e.foe : null;
-    if (foe && !foe.out && foe.finish === null && !foe.bike.crashed && Math.abs(this.ahead(e, foe)) < 6) {
+    const foe = e.grudge > 0 ? e.foe : e.feud && this.time > 5 ? P : fight && this.time > 5 ? this.prey(e) : null;
+    if (foe && !foe.out && foe.finish === null && !foe.bike.crashed && Math.abs(this.ahead(e, foe)) < (fight ? 9 : 6)) {
       // ride alongside whoever has it coming
       const f = foe.bike.proj;
       target = f.d - this.course.sample(this.course.line, f.s) + (e.bike.proj.d >= f.d ? 1.15 : -1.15);
     }
+    if (this.sparring === e && Math.abs(off) < 10) {
+      const f = P.bike.proj;
+      target = f.d - this.course.sample(this.course.line, f.s) + (e.bike.proj.d >= f.d ? 1.35 : -1.35);
+    }
     this.brawl(e);
     d.laneTarget = clamp(target, -this.course.hw * 0.85, this.course.hw * 0.85);
+  }
+  /** Whose turn it is to be kicked in the kicking lesson: the closest one still on their bike. */
+  private get sparring(): Entrant | null {
+    if (this.opt.event.lesson?.goal !== 'knock') return null;
+    const P = this.player, d = (e: Entrant) => Math.abs(this.ahead(P, e) - 1);
+    return this.entrants.filter((e) => e !== P && !e.bike.crashed && !e.bike.safe).reduce<Entrant | null>((a, b) => (a && d(a) <= d(b) ? a : b), null);
+  }
+  /** The closest rider still up, for a rival who is only there to knock people off. */
+  private prey(e: Entrant) {
+    let best: Entrant | null = null, bd = 14;
+    for (const o of this.entrants) {
+      if (o === e || o.out || o.bike.crashed || o.bike.safe) continue;
+      const d = Math.abs(this.ahead(e, o)) + Math.abs(o.bike.proj.d - e.bike.proj.d) * 0.5;
+      if (d < bd) {
+        best = o;
+        bd = d;
+      }
+    }
+    return best;
   }
   /** Rivals lash out at whoever is alongside, more so with a temper or a score to settle. */
   private brawl(e: Entrant) {
@@ -371,7 +429,8 @@ export class Race {
     for (const o of this.entrants) {
       const side = this.beside(e, o);
       if (!side || o.finish !== null) continue;
-      let p = e.grudge > 0 && e.foe === o ? 0.2 + 0.4 * a : 0.12 * a * a * a;
+      const sore = e.grudge > 0 && e.foe === o ? 1 : o === P ? e.feud * 0.24 : 0;
+      let p = Math.max(sore * (0.2 + 0.4 * a), this.opt.event.format === 'TAKEDOWN' ? 0.05 + 0.12 * a : 0.12 * a * a * a);
       if (o === P) p *= MEAN[lvl] * (o.bike.unsteady ? CHEAP[lvl] : 1);
       if (this.rk.next() < p) {
         e.bike.startKick(side);
@@ -427,18 +486,30 @@ export class Race {
       const power = 1 + clamp(((a.vx - b.vx) * nx + (a.vz - b.vz) * nz) / 7, 0, 0.5), tough = o.rider ? 0.72 + o.rider.skill.aggression * 0.42 : 0.9 + 0.12 * b.spec.stability;
       a.vx -= nx * 0.9;
       a.vz -= nz * 0.9;
-      const down = b.takeKick(nx, nz, power, tough, `${e.name.split(' ')[1] ?? e.name} kicked you off`);
+      const even = e.feud > 0 || (e.grudge > 0 && e.foe === this.player);
+      const down = b.takeKick(nx, nz, power, tough, even ? `${last(e)} got you back` : `${last(e)} kicked you off`);
       o.foe = e;
       o.grudge = down ? 22 : 12;
       this.events.push({ type: 'kick', by: e, to: o, down });
+      if (down) {
+        e.downs++;
+        e.downAt = this.time;
+      }
       if (me) {
         this.kicks++;
         a.addFlow(down ? 18 : 4);
         if (down) {
           this.knockoffs++;
-          this.events.push({ type: 'style', scored: this.style.bonus(`${o.name.split(' ')[1]} is off`, 300), grade: 'perfect' });
+          o.hurt++;
+          this.events.push({ type: 'style', scored: this.style.bonus(`${last(o)} is off`, 300), grade: 'perfect' });
+          if (this.opt.event.lesson?.goal === 'knock') this.tick();
         }
-      } else if (o === this.player && down) this.floored++;
+      } else if (o === this.player && down) {
+        this.floored++;
+        e.got++;
+        // that settles it
+        e.feud = e.grudge = 0;
+      }
     }
   }
   private ahead(a: Entrant, b: Entrant) {
@@ -556,7 +627,7 @@ export class Race {
   }
 
   private progress(dt: number) {
-    const c = this.course, L = c.length, free = this.opt.event.format === 'SALVAGE' || this.opt.event.format === 'FREESTYLE';
+    const c = this.course, L = c.length, F = this.opt.event.format, free = F === 'SALVAGE' || F === 'FREESTYLE';
     for (const e of this.entrants) {
       const s = e.bike.proj.s;
       let ds = (s - e.lastS) * this.dir;
@@ -573,7 +644,7 @@ export class Race {
       if (Math.abs(ds) < 32) e.prog += ds;
       if (e.finish !== null || e.out) continue;
       const lap = Math.floor(e.prog / this.lapLength) + 1;
-      if (lap > e.lap && e.prog > 0 && this.opt.event.format !== 'SALVAGE' && this.opt.event.format !== 'FREESTYLE') this.lapDone(e);
+      if (lap > e.lap && e.prog > 0 && !free && F !== 'TAKEDOWN' && this.opt.event.lesson?.goal !== 'knock') this.lapDone(e);
     }
     const P = this.player, b = P.bike;
     if (P.finish !== null || free) return;
@@ -642,7 +713,9 @@ export class Race {
   }
 
   private rank() {
-    const key = (e: Entrant) => (e.out ? -1e6 - e.out : e.finish !== null ? 1e6 - this.adjusted(e) : e.prog);
+    const fight = this.opt.event.format === 'TAKEDOWN';
+    // most riders kicked off; level scores go to whoever got there first
+    const key = (e: Entrant) => (fight ? (e.downs ? e.downs * 1e4 - e.downAt : e === this.player ? -1 : 0) : e.out ? -1e6 - e.out : e.finish !== null ? 1e6 - this.adjusted(e) : e.prog);
     const list = [...this.entrants].sort((a, b) => key(b) - key(a));
     list.forEach((e, i) => (e.place = i + 1));
   }
@@ -686,6 +759,14 @@ export class Race {
       }
     }
     if (ev.format === 'FREESTYLE' && this.time >= (ev.duration ?? 60) && !this.goalDone && P.bike.grounded) this.finishPlayer();
+    if (ev.format === 'TAKEDOWN' && !this.goalDone) {
+      const left = (ev.duration ?? 90) - this.time, road = !this.course.closed && P.prog > this.lapLength;
+      if (left <= 10 && left + dt > 10) this.say('Ten seconds', 'flag', undefined, 1.4, 2);
+      if (left <= 0 || road) {
+        for (const e of this.entrants) if (e !== P) e.finish = this.time;
+        this.finishPlayer();
+      }
+    }
     if (ev.format === 'FREESTYLE' && P.prog > this.course.finishS - this.startS + 20 && !P.bike.crashed) {
       // loop back to the rim so the run never stalls at the bottom
       P.bike.safeS = this.startS;
@@ -732,11 +813,17 @@ export class Race {
   }
 
   /** Gap in seconds to the rider ahead (-) or behind (+). */
-  gaps() {
-    const P = this.player, v = Math.max(8, P.bike.vT);
-    const near = (n: number) => this.entrants.find((e) => e.place === P.place + n && !e.out) ?? null;
-    const a = near(-1), b = near(1);
-    return { ahead: a && a.finish === null ? { name: a.name, number: a.number, gap: (a.prog - P.prog) / v, color: a.rider?.livery.paint ?? '' } : null, behind: b ? { name: b.name, number: b.number, gap: (P.prog - b.prog) / v, color: b.rider?.livery.paint ?? '' } : null };
+  gaps(): Record<'ahead' | 'behind', { name: string; number: number; gap: number; color: string; mad: boolean; downs: number } | null> {
+    const P = this.player, fight = this.opt.event.format === 'TAKEDOWN', v = Math.max(8, P.bike.vT);
+    const at = (n: number) => this.entrants.find((e) => e.place === n && !e.out) ?? null;
+    // in a grudge match only the rider to beat matters: the leader, or whoever is closest to taking the lead
+    const a = fight ? (P.place > 1 ? at(1) : null) : at(P.place - 1), b = fight && P.place > 1 ? null : at(P.place + 1);
+    const row = (e: Entrant) => ({ name: e.name, number: e.number, gap: Math.abs(e.prog - P.prog) / v, color: e.rider?.livery.paint ?? '', mad: this.angry(e), downs: e.downs });
+    return { ahead: a && (a.finish === null || fight) ? row(a) : null, behind: b ? row(b) : null };
+  }
+  /** Out to get the player, from this race or an earlier one. */
+  angry(e: Entrant) {
+    return e.feud > 0 || (e.grudge > 0 && e.foe === this.player);
   }
 
   /** The crate that is the shortest ride away, and the point to steer for: straight at it, or along the course when a rock face is in between. */
@@ -773,11 +860,12 @@ export class Race {
 
   /** Everyone's result; riders still out on track get a projected time. */
   classify(): Classified[] {
-    const total = this.lapLength * this.totalLaps;
-    const est = (e: Entrant) => (e.finish !== null ? this.adjusted(e) : e.out ? null : this.time + Math.max(0, total - e.prog) / Math.max(12, (e.prog / Math.max(this.time, 1)) || 12) + 0.4);
+    const total = this.lapLength * this.totalLaps, fight = this.opt.event.format === 'TAKEDOWN';
+    const est = (e: Entrant) => (fight ? null : e.finish !== null ? this.adjusted(e) : e.out ? null : this.time + Math.max(0, total - e.prog) / Math.max(12, (e.prog / Math.max(this.time, 1)) || 12) + 0.4);
     const rows = this.entrants.map((e) => ({ e, t: est(e) }));
-    rows.sort((a, b) => (a.e.out && b.e.out ? a.e.out - b.e.out : a.e.out ? 1 : b.e.out ? -1 : (a.t ?? 1e9) - (b.t ?? 1e9)));
-    return rows.map(({ e, t }, i) => ({ id: e.id, name: e.name, number: e.number, place: i + 1, time: t, best: e.best, points: POINTS[i] ?? 0, player: e === this.player, out: e.out > 0 }));
+    if (fight) rows.sort((a, b) => a.e.place - b.e.place);
+    else rows.sort((a, b) => (a.e.out && b.e.out ? a.e.out - b.e.out : a.e.out ? 1 : b.e.out ? -1 : (a.t ?? 1e9) - (b.t ?? 1e9)));
+    return rows.map(({ e, t }, i) => ({ id: e.id, name: e.name, number: e.number, place: i + 1, time: t, best: e.best, points: POINTS[i] ?? 0, player: e === this.player, out: e.out > 0, downs: e.downs }));
   }
 
   /** 3 gold, 2 silver, 1 bronze, 0 nothing. */
@@ -793,7 +881,7 @@ export class Race {
   result(): number | null {
     const ev = this.opt.event, P = this.player;
     if (this.aborted || (P.finish === null && ev.medalBy !== 'place')) return null;
-    return ev.medalBy === 'score' ? this.style.score : ev.medalBy === 'lap' ? P.best : P.finish;
+    return ev.format === 'TAKEDOWN' ? P.downs : ev.medalBy === 'score' ? this.style.score : ev.medalBy === 'lap' ? P.best : P.finish;
   }
   describe() {
     const n = this.player.place;
