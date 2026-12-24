@@ -4,6 +4,7 @@ import { damp, lerp, sat, smooth } from '../core/math';
 import { BikeView } from '../render/bikeview';
 import { CAM_MODES, CameraRig, type CamMode } from '../render/camera';
 import { solidMaterial } from '../render/flora';
+import { Headlights } from '../render/headlights';
 import { lookFor, type Look } from '../render/sky';
 import type { Stage } from '../render/stage';
 import type { World } from '../world/loader';
@@ -55,10 +56,15 @@ export class Session {
   private wetFrom = -1;
   private bolt = 6;
   private finishYaw = 0;
+  /** Seconds of confetti left, and the finish line it is fired along: x, z, heading. */
+  private party = 0;
+  private readonly partyAt = [0, 0, 0];
   private readonly prevAir: number[] = [];
   private readonly prevX: number[] = [];
   private readonly lapSplits: number[] = [];
   private readonly props = new THREE.Group();
+  /** Lights on the bikes, for a trail at night. */
+  private readonly heads: Headlights | null = null;
   private readonly crates: THREE.Object3D[] = [];
   private readonly focusV = new THREE.Vector3();
   private readonly mats: THREE.Material[] = [];
@@ -77,6 +83,7 @@ export class Session {
       v.mood = 'ride';
       v.dirt = 0.06;
       v.lodDist = 20 * stage.quality.lod;
+      v.shadowDist = stage.quality.shadowRider;
       v.setDirtColour(dirt);
       v.root.visible = true;
       this.views.push(v);
@@ -90,9 +97,14 @@ export class Session {
       this.ghostView = new BikeView(stage.assets, playerLivery(profile), { ghost: true, texSize: 256 });
       stage.scene.add(this.ghostView.root);
     }
+    if (this.looks[0].stars > 0.5 && world.id !== 'MESA') {
+      this.heads = new Headlights(this.views.length);
+      stage.scene.add(this.heads.mesh);
+    }
     this.buildCrates();
     stage.scene.add(this.props);
     stage.view!.props.setGate(this.race.gate);
+    stage.view!.props.setWay(!!opt.event.reverse);
     this.rec.push(this.race.poses);
     hud.start(this);
     audio.riding(true);
@@ -251,6 +263,10 @@ export class Session {
           a.finish(won);
           this.finishYaw = 0;
           if (st.motion) this.slow = 1.2;
+          if (st.motion && (race.opt.event.medalBy === 'place' ? won : race.medal() === 3) && race.opt.event.format !== 'LESSON') {
+            this.party = 0.55;
+            this.partyAt.splice(0, 3, me.bike.x, me.bike.z, me.bike.yaw);
+          }
           this.views[0].mood = race.opt.event.medalBy === 'place' && e.place > 3 ? 'ride' : 'cheer';
           break;
         }
@@ -300,12 +316,14 @@ export class Session {
       cam.updateProjectionMatrix();
       return;
     }
-    this.rig.follow(p, dt, terrain, course, head);
+    this.rig.follow(p, dt, terrain, course, head, this.views[0].thrown);
     const intro = race.dropAt - 1.3;
     if (st.motion && race.state === 'GATE' && race.clock < intro && this.rig.mode !== 'HELMET') {
       // walk down the gate, then settle in behind
       const u = smooth(0, 1, race.clock / intro), w = 1 - u, yaw = p[P.YAW] + w * 2.5, d = lerp(3.4, 4.55, u);
-      V1.set(p[P.X] + Math.sin(yaw) * d, p[P.Y] + lerp(0.25, 1.72, u), p[P.Z] + Math.cos(yaw) * d);
+      // the riders either side are in the way: go over their heads
+      const over = Math.exp(-(((w * 2.5 - Math.PI / 2) / 0.62) ** 2)) * 1.55;
+      V1.set(p[P.X] + Math.sin(yaw) * d, p[P.Y] + lerp(0.25, 1.72, u) + over, p[P.Z] + Math.cos(yaw) * d);
       V1.y = Math.max(V1.y, terrain.height(V1.x, V1.z) + 0.35);
       cam.getWorldDirection(V2).multiplyScalar(6).add(cam.position);
       cam.position.lerpVectors(cam.position, V1, sat(w * 6));
@@ -337,11 +355,29 @@ export class Session {
     }
     this.drawGhost(sdt);
     this.weather(dt);
+    if (this.heads) {
+      this.heads.update(this.shown, (i) => this.views[i].root.visible && !this.views[i].thrown, this.looks[0].fogD, innerHeight);
+      // the bike the camera is on comes first: its headlight is the real one
+      stage.view!.beams = this.heads.beams.filter((_, i) => i !== this.focus);
+      stage.view!.beams.unshift(this.heads.beams[this.focus]);
+    }
     const me = this.shown[this.focus];
     this.focusV.set(me[P.X], me[P.Y], me[P.Z]);
     for (const c of this.crates) c.children[0].rotation.y += dt * 0.9;
     const v = me[P.VT], blur = this.profile.settings.motion && this.rig.mode !== 'TV' ? sat((v - 18) / 22) * 0.55 + (me[P.BOOST] === 1 ? 0.6 : 0) : 0;
     stage.speedBlur = this.mode === 'PHOTO' ? 0 : damp(stage.speedBlur, blur, 6, dt);
+    if (this.party > 0 && sdt > 0) {
+      // pairs of cannons down the straight, so the winner rides through the paper
+      this.party -= sdt;
+      const [x, z, yaw] = this.partyAt, fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+      for (let d = 9; d < 40; d += 7.5) {
+        for (const side of [-1, 1]) {
+          V1.set(x + fx * d - fz * 5 * side, 0, z + fz * d + fx * 5 * side);
+          V1.y = H(V1.x, V1.z) + 0.3;
+          stage.fx.confetti(V1, fz * side, -fx * side, sdt);
+        }
+      }
+    }
     if (this.looks[0].wind > 1.2 && dt > 0) stage.fx.drift(cam.position, this.looks[0].wind - 1, stage.view!.dirt, dt, H);
     stage.render(dt, this.focusV);
   }
@@ -545,6 +581,11 @@ export class Session {
       this.ghostView.dispose();
     }
     s.remove(this.props);
+    if (this.heads) {
+      s.remove(this.heads.mesh);
+      this.heads.dispose();
+      if (this.stage.view) this.stage.view.beams = [];
+    }
     this.mats.forEach((m) => m.dispose());
     this.stage.flash = this.stage.speedBlur = 0;
     this.audio.riding(false);

@@ -20,8 +20,10 @@ export class Props {
   readonly gateBars: THREE.Group[] = [];
   private readonly lods: { mesh: THREE.InstancedMesh; at: number; far: number }[] = [];
   private gateT = 0;
+  /** Corner signs for riders going round forwards, and backwards. */
+  private readonly ways: [THREE.Object3D[], THREE.Object3D[]] = [[], []];
 
-  constructor(private readonly assets: Assets, private readonly scenery: Scenery, crowdDetail: number, lodScale = 1) {
+  constructor(private readonly assets: Assets, private readonly scenery: Scenery, crowdDetail: number, lodScale = 1, shadowMin = 0) {
     this.solid = solidMaterial({ lamp: this.lamp });
     this.crowd = solidMaterial({ crowd: true });
     const groups = new Map<string, Inst[]>();
@@ -35,7 +37,7 @@ export class Props {
     const M = new THREE.Matrix4(), C = new THREE.Color();
     for (const [key, list] of groups) {
       const [k, v] = key.split('|');
-      const a = assets.props[k], fan = k.startsWith('fan_'), dye = fan ? SHIRTS : DRUMS;
+      const a = assets.props[k], fan = k.startsWith('fan_'), dye = fan ? SHIRTS : DRUMS, big = Math.max(a.size.x, a.size.z) * a.size.y >= shadowMin;
       const make = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
         const m = new THREE.InstancedMesh(geo, mat, list.length);
         list.forEach((i, n) => {
@@ -43,10 +45,11 @@ export class Props {
           if (mat === this.solid || fan) m.setColorAt(n, C.set(dye[(fan ? i.v : Math.floor(Math.abs(i.x * 3 + i.z * 7))) % dye.length]));
         });
         // a banner's printed sheet already throws its shadow, the thin frame adds nothing
-        m.castShadow = k !== 'stake' && k !== 'gate_base' && !(k === 'banner' && mat === this.solid);
+        m.castShadow = big && k !== 'stake' && k !== 'gate_base' && !(k === 'banner' && mat === this.solid);
         m.receiveShadow = true;
         m.computeBoundingSphere();
         m.name = k;
+        if (k === 'arrow') (Number(v) < 2 ? this.ways[0] : this.ways[1]).push(m);
         this.group.add(m);
         return m;
       };
@@ -62,7 +65,7 @@ export class Props {
       }
       if (a.vinyl) make(a.vinyl, this.vinylMat(signTexture(k, Number(v), scenery.course.def)));
     }
-    this.buildGate();
+    this.buildGate(shadowMin);
   }
 
   /** Swap whole chunks to their light models once the nearest edge is far enough away. */
@@ -84,8 +87,8 @@ export class Props {
   }
 
   /** Twelve drop-gate bars across the start line. */
-  private buildGate() {
-    const c = this.scenery.course, a = this.assets.props.gate_bar, n = 12, w = (c.hw * 2 - 0.4) / n;
+  private buildGate(shadowMin: number) {
+    const c = this.scenery.course, a = this.assets.props.gate_bar, casts = a.size.x * a.size.y >= shadowMin, n = 12, w = (c.hw * 2 - 0.4) / n;
     const yaw = c.yawAt(c.startS);
     for (let i = 0; i < n; i++) {
       const d = -c.hw + 0.2 + w * (i + 0.5), p = c.pointAt(c.startS + 0.35, d, { x: 0, z: 0 });
@@ -98,7 +101,7 @@ export class Props {
       for (const [geo, m] of [[a.solid, this.solid], [a.vinyl, mat]] as const) {
         if (!geo) continue;
         const mesh = new THREE.Mesh(geo, m);
-        mesh.castShadow = true;
+        mesh.castShadow = casts;
         mesh.receiveShadow = true;
         g.add(mesh);
       }
@@ -106,6 +109,11 @@ export class Props {
       this.group.add(g);
     }
     this.setGate(0);
+    this.setWay(false);
+  }
+
+  setWay(reverse: boolean) {
+    this.ways.forEach((l, i) => l.forEach((m) => (m.visible = (i === 1) === reverse)));
   }
 
   /** 0 up, 1 dropped flat. */
