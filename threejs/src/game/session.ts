@@ -5,6 +5,7 @@ import { BikeView } from '../render/bikeview';
 import { CAM_MODES, CameraRig, type CamMode } from '../render/camera';
 import { Dirt } from '../render/dirt';
 import { solidMaterial } from '../render/flora';
+import { CLEAN, soil, sprayOn } from '../render/grime';
 import { lookFor, type Look } from '../render/sky';
 import type { Stage } from '../render/stage';
 import type { World } from '../world/loader';
@@ -75,7 +76,7 @@ export class Session {
       let v = cache.get(key);
       if (!v) cache.set(key, (v = new BikeView(stage.assets, e.rider ? e.rider.livery : playerLivery(profile), { texSize: e.rider ? 512 : 1024 })));
       v.mood = 'ride';
-      v.dirt = 0.06;
+      v.dirt = CLEAN;
       v.lodDist = 20 * stage.quality.lod;
       v.setDirtColour(dirt);
       v.root.visible = true;
@@ -168,6 +169,7 @@ export class Session {
     race.gate = race.state === 'GATE' ? 0 : Math.min(1, race.gate + dt * 5);
     this.stage.view!.props.setGate(race.gate);
     this.events();
+    this.getDirty(dt * ts);
     this.camera(dt * ts);
     this.draw(dt, dt * ts);
     this.sound(dt);
@@ -380,6 +382,11 @@ export class Session {
     }
   }
 
+  private getDirty(dt: number) {
+    const wet = this.stage.sky.look.wet;
+    this.views.forEach((v, i) => soil(v, this.shown[i], dt, wet, sprayOn(this.shown, i)));
+    if (this.recT * 2 >= this.grime.length) this.grime.push(this.views.flatMap((v) => [v.dirt, v.mud]));
+  }
   private dirtFx(i: number, p: Pose, dt: number, dist: number) {
     const moved = Math.abs(p[P.X] - this.prevX[i]);
     this.prevX[i] = p[P.X];
@@ -446,12 +453,11 @@ export class Session {
     this.stage.fx.marks.clear();
     if (this.race.weathers.length > 1) this.stage.setLook(this.looks[0]);
     this.views.forEach((v) => (v.mood = 'ride'));
-    this.muck ??= this.views.map((v) => v.dirt);
     this.audio.riding(true);
     this.audio.intensity(1);
   }
-  /** How dirty everyone was when the race ended. A replay starts clean again. */
-  private muck: number[] | null = null;
+  /** How dirty everyone was, twice a second, so a replay shows it going on when it did. */
+  private readonly grime: number[][] = [];
   seek(t: number) {
     this.t = Math.max(0, Math.min(this.rec.duration, t));
     this.rig.reset();
@@ -468,9 +474,11 @@ export class Session {
     for (let i = 0; i < this.shown.length; i++) this.rec.sample(i, this.t, this.shown[i]);
     this.stage.view!.props.setGate(sat((this.t - this.race.dropAt) * 5));
     const f = this.shown[this.focus], head = this.rig.mode === 'HELMET' ? this.views[this.focus].boneWorld('head', V3) : null;
+    const G = this.grime, at = Math.min(this.t * 2, G.length - 1), g0 = G[Math.floor(at)], g1 = G[Math.ceil(at)];
     this.views.forEach((v, i) => {
       v.hideHead = i === this.focus && !!head;
-      v.dirt = lerp(0.06, this.muck![i], this.t / this.rec.duration);
+      v.dirt = lerp(g0[i * 2], g1[i * 2], at % 1);
+      v.mud = lerp(g0[i * 2 + 1], g1[i * 2 + 1], at % 1);
     });
     this.rig.lookBack = false;
     this.rig.follow(f, dt * Math.max(k, 0.001), this.world.terrain, this.world.course, head, this.views[this.focus].fallen?.middle ?? null);

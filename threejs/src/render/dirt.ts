@@ -5,10 +5,11 @@ import { POSE as P, SURFACES, type Pose } from '../sim/pose';
 import { SURFACE } from '../world/course';
 import type { World } from '../world/loader';
 import type { BikeView } from './bikeview';
+import { MUD, roostOf } from './grime';
 import type { Stage } from './stage';
 
 const V1 = new THREE.Vector3(), V2 = new THREE.Vector3(), C1 = new THREE.Color();
-const TINT: Partial<Record<(typeof SURFACES)[number], number>> = { SAND: 0xd8b27a, MUD: 0x3d2b1c, GRASS: 0x6d6238, GRAVEL: 0x8d8478, ROCK: 0x8d8478 };
+const TINT: Partial<Record<(typeof SURFACES)[number], number>> = { SAND: 0xd8b27a, MUD, GRASS: 0x6d6238, GRAVEL: 0x8d8478, ROCK: 0x8d8478 };
 
 /** What bikes do to the ground: roost, dust, splashes and tyre marks, worked out from poses alone. */
 export class Dirt {
@@ -32,14 +33,12 @@ export class Dirt {
       v.point(0, -COM_H, 0.8, V1);
       V1.y = T.height(V1.x, V1.z) + 0.03;
       V2.set(Math.sin(yaw) - Math.cos(yaw) * p[P.SLIDE] * Math.sign(p[P.VL]) * 0.6, 0, Math.cos(yaw) + Math.sin(yaw) * p[P.SLIDE] * Math.sign(p[P.VL]) * 0.6);
-      const amt = sat(p[P.SPIN] * 0.85 + p[P.THR] * 0.2 * sat(vt / 7) + p[P.SLIDE] * 0.55) * sp.roost;
+      const amt = roostOf(p);
       if (surf === 'WATER') {
         if (Math.random() < dt * 24 * far) fx.splash(V1, sat(vt / 16) * 0.5);
       } else if (amt > 0.05) fx.roost(V1, V2, amt * far, tint, surf === 'MUD' ? 0 : this.dry, dt);
       if (surf !== 'MUD' && surf !== 'WATER') fx.puff(V1, V2, sat(vt / 24) * 0.2 * this.dry * sp.roost * far, tint, dt, 1);
       if (surf !== 'WATER' && surf !== 'ROCK') fx.marks.add(i * 2, V1.x, V1.y, V1.z, Math.cos(yaw), -Math.sin(yaw), 0.065 + p[P.SLIDE] * 0.03, 0.55 + amt * 0.4);
-      v.dirt = Math.min(0.6, v.dirt + dt * 0.0035 * sp.roost * (surf === 'MUD' ? 6 : 1));
-      if (surf === 'WATER') v.dirt = Math.max(0.05, v.dirt - dt * 0.25);
     }
     if (p[P.GF] && vt > 1.5 && p[P.CRASH] <= 0 && dist < 45 && surf !== 'WATER') {
       v.point(0, -COM_H, -0.72, V1);
