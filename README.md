@@ -25,6 +25,10 @@ Pull up beside a rider and kick. About three hits in a row put someone on the gr
 | **Pine Ridge** | 3.3 km of forest trail with mud, creeks and roots |
 | **Red Mesa MX** | A 1.3 km motocross circuit in the desert, with a start gate, jumps, berms and rhythm sections |
 
+Any of them can be raced at night. Red Mesa has floodlights. On the trails you ride by headlight and follow the tail lights ahead.
+
+![Racing by headlight at Pine Ridge](docs/images/night.jpg)
+
 | | |
 | --- | --- |
 | ![Riders jumping at Red Mesa MX](docs/images/pack.jpg) | ![Racing through puddles at Pine Ridge](docs/images/pine.jpg) |

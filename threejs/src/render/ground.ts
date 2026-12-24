@@ -66,8 +66,9 @@ export function groundMaterial(uniforms: Record<string, THREE.IUniform>) {
         vec3 l = uLamps[i].xyz - vW; float d = length(l); l /= d;
         vec3 ax = normalize(vec3(uLamps[i].x - uLampTo[i].x, 13.5, uLamps[i].z - uLampTo[i].y));
         float w = max(0., 1. - pow(d / 130., 4.));
-        vLamp += uLamps[i].w * pow(d, -.45) * w * w * smoothstep(.435, .986, dot(l, ax)) * max(0., dot(normal, l));
-      }`.replaceAll('LAMPS', String(LAMP_MAX)));
+        vLamp += uLamps[i].w * pow(d, -.45) * w * w * smoothstep(.267, .981, dot(l, ax)) * max(0., dot(normal, l));
+      }
+      vLamp = 16. * (1. - exp(-vLamp / 16.)); // a pack of headlights on one bank must not burn it out`.replaceAll('LAMPS', String(LAMP_MAX)));
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', '#include <common>\n' + PARS)
       .replace('#include <map_fragment>', BODY)
@@ -109,11 +110,11 @@ export class Ground {
     this.material = groundMaterial(this.uniforms);
   }
 
-  /** Floodlights too far off to be real lights still light the dirt under them. `share` is how much of each is left to draw here. */
-  setLamps(lamps: { x: number; y: number; z: number; tx: number; tz: number }[], share: (i: number) => number) {
+  /** Lights that are not real lights still light the dirt under them: `share` is how bright each one is here. Nearest first, in case there are too many. */
+  setLamps(lamps: { x: number; y: number; z: number; tx: number; tz: number; share: number }[]) {
     const n = (this.uniforms.uLampN.value = Math.min(LAMP_MAX, lamps.length)), at = this.uniforms.uLamps.value as THREE.Vector4[], to = this.uniforms.uLampTo.value as THREE.Vector2[];
     for (let i = 0; i < n; i++) {
-      at[i].set(lamps[i].x, lamps[i].y, lamps[i].z, share(i));
+      at[i].set(lamps[i].x, lamps[i].y, lamps[i].z, lamps[i].share);
       to[i].set(lamps[i].tx, lamps[i].tz);
     }
   }

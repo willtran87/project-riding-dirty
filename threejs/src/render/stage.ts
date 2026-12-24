@@ -8,6 +8,7 @@ import { Flora, solidMaterial } from './flora';
 import { Fx } from './fx';
 import { Ground } from './ground';
 import { bakeGround, type GroundTex } from './groundtex';
+import type { Beam } from './headlights';
 import { compileScene, precompile } from './precompile';
 import { Post, QUALITY, type Quality, type QualityId } from './post';
 import { Props } from './props';
@@ -19,7 +20,11 @@ const DUST: Record<TrackId, number> = { QUARRY: 0xb08455, PINE: 0x7a5c40, MESA: 
 
 /** Floodlights lit at once, always the nearest ones. */
 const LAMPS = 5;
+const FLOOD = { colour: 0xffe9c6, distance: 130, angle: 1.3, penumbra: 0.85, decay: 0.45 };
+const HEAD = { colour: 0xfff4e2, distance: 120, angle: 0.62, penumbra: 1, decay: 0.6 };
 const LAMP = 27;
+/** The real beam, which lights riders, trees and signs, and the extra each bike puts on the dirt alone. */
+const HEADLIGHT = 26, BEAM = 44, BEAM_OTHERS = 17;
 
 /** All the visuals for one loaded event. */
 export class WorldView {
@@ -30,6 +35,8 @@ export class WorldView {
   readonly dirt: THREE.Color;
   private readonly water: THREE.Mesh[] = [];
   private readonly lamps: THREE.SpotLight[] = [];
+  /** Headlights of the bikes, the one on screen first. Empty when the course is floodlit or it is day. */
+  beams: Beam[] = [];
   private readonly mats: THREE.Material[] = [];
 
   constructor(readonly world: World, stage: Stage, look: Look, lamps: boolean) {
@@ -46,7 +53,7 @@ export class WorldView {
     this.horizon(stage.assets, stage.tex);
     if (lamps)
       for (let i = 0; i < LAMPS; i++) {
-        const l = new THREE.SpotLight(0xffe9c6, 0, 130, 1.12, 0.85, 0.45);
+        const l = new THREE.SpotLight(FLOOD.colour, 0, FLOOD.distance, FLOOD.angle, FLOOD.penumbra, FLOOD.decay);
         this.lamps.push(l);
         this.root.add(l, l.target);
       }
@@ -113,16 +120,26 @@ export class WorldView {
 
   updateLamps(focus: THREE.Vector3, level: number) {
     if (!this.lamps.length) return;
-    const all = this.world.scenery.lamps, near = all.map((l) => ({ l, d: Math.hypot(l.x - focus.x, l.z - focus.z) })).sort((a, b) => a.d - b.d), real = new Map<unknown, number>();
+    const all = this.world.scenery.lamps, near = all.map((l) => ({ ...l, share: LAMP * level, d: Math.hypot(l.x - focus.x, l.z - focus.z) })).sort((a, b) => a.d - b.d);
+    // the bike on screen has a real headlight, which takes over the light that would go to the farthest lamp
+    const own = this.beams[0], head = own ? this.lamps[LAMPS - 1] : null;
+    if (own && head) {
+      const ahead = 22, tx = own.x + own.fx * ahead, tz = own.z + own.fz * ahead;
+      head.position.set(own.x - own.fx * 1.2, own.y + 2.3, own.z - own.fz * 1.2);
+      head.target.position.set(tx, Math.max(own.y - 4, Math.min(own.y + 4, this.world.terrain.height(tx, tz) + 0.4)), tz);
+      head.color.set(HEAD.colour);
+      Object.assign(head, { distance: HEAD.distance, angle: HEAD.angle, penumbra: HEAD.penumbra, decay: HEAD.decay, intensity: own.fx || own.fz ? HEADLIGHT : 0 });
+    }
     this.lamps.forEach((s, i) => {
       const n = near[i];
-      if (!n) return;
-      s.position.set(n.l.x, n.l.y, n.l.z);
-      s.target.position.set(n.l.tx, n.l.y - 13.5, n.l.tz);
+      if (s === head || !n) return;
+      s.position.set(n.x, n.y, n.z);
+      s.target.position.set(n.tx, n.y - 13.5, n.tz);
       s.intensity = LAMP * level * (1 - smooth(120, 190, n.d));
-      real.set(n.l, s.intensity);
+      n.share -= s.intensity;
     });
-    this.ground.setLamps(all, (i) => LAMP * level - (real.get(all[i]) ?? 0));
+    const beams = this.beams.filter((b) => b.fx || b.fz).map((b) => ({ x: b.x, y: b.y + 1.9, z: b.z, tx: b.x + b.fx * 46, tz: b.z + b.fz * 46, share: b === own ? BEAM : BEAM_OTHERS }));
+    this.ground.setLamps([...near, ...beams]);
   }
 
   dispose() {
@@ -237,8 +254,8 @@ export class Stage {
     GLOBALS.uWet.value = l.wet;
     GLOBALS.uWind.value = l.wind;
     this.amb.set(l.horizon).lerp(new THREE.Color(l.zenith), 0.4);
-    if (l.stars > 0.5) this.amb.lerp(new THREE.Color(0x8a7460), 0.6); // dust picks up the floodlights
-    this.fx.setLight(this.sky.sun.color, l.sunI, this.amb, l.envI * (l.stars > 0.5 ? 1.3 : 1.5), this.scene.fog as THREE.FogExp2, l.rain);
+    if (l.flood > 0) this.amb.lerp(new THREE.Color(0x8a7460), l.flood);
+    this.fx.setLight(this.sky.sun.color, l.sunI, this.amb, l.stars > 0.5 ? 1.24 : l.envI * 1.5, this.scene.fog as THREE.FogExp2, l.rain);
     this.fx.dustiness = l.dust;
     if (this.view) this.view.props.lamp.value = l.lamps * 9;
   }
