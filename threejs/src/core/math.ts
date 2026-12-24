@@ -105,8 +105,9 @@ export class Noise2 {
 
 export function formatTime(sec: number | null | undefined, digits = 2) {
   if (sec == null || !isFinite(sec)) return '--:--.--';
-  const neg = sec < 0;
-  sec = Math.abs(sec);
+  const neg = sec < 0, k = 10 ** digits;
+  // round first, so 59.97 reads 1:00.0 and not 0:60.0
+  sec = Math.round(Math.abs(sec) * k) / k;
   const m = Math.floor(sec / 60);
   const s = sec - m * 60;
   return `${neg ? '-' : ''}${m}:${s.toFixed(digits).padStart(digits + 3, '0')}`;

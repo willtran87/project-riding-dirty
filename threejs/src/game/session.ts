@@ -55,6 +55,9 @@ export class Session {
   private wetFrom = -1;
   private bolt = 6;
   private finishYaw = 0;
+  /** Seconds of confetti left, and the finish line it is fired along: x, z, heading. */
+  private party = 0;
+  private readonly partyAt = [0, 0, 0];
   private readonly prevAir: number[] = [];
   private readonly prevX: number[] = [];
   private readonly lapSplits: number[] = [];
@@ -93,6 +96,7 @@ export class Session {
     this.buildCrates();
     stage.scene.add(this.props);
     stage.view!.props.setGate(this.race.gate);
+    stage.view!.props.setWay(!!opt.event.reverse);
     this.rec.push(this.race.poses);
     hud.start(this);
     audio.riding(true);
@@ -251,6 +255,10 @@ export class Session {
           a.finish(won);
           this.finishYaw = 0;
           if (st.motion) this.slow = 1.2;
+          if (st.motion && (race.opt.event.medalBy === 'place' ? won : race.medal() === 3) && race.opt.event.format !== 'LESSON') {
+            this.party = 0.55;
+            this.partyAt.splice(0, 3, me.bike.x, me.bike.z, me.bike.yaw);
+          }
           this.views[0].mood = race.opt.event.medalBy === 'place' && e.place > 3 ? 'ride' : 'cheer';
           break;
         }
@@ -300,12 +308,14 @@ export class Session {
       cam.updateProjectionMatrix();
       return;
     }
-    this.rig.follow(p, dt, terrain, course, head);
+    this.rig.follow(p, dt, terrain, course, head, this.views[0].thrown);
     const intro = race.dropAt - 1.3;
     if (st.motion && race.state === 'GATE' && race.clock < intro && this.rig.mode !== 'HELMET') {
       // walk down the gate, then settle in behind
       const u = smooth(0, 1, race.clock / intro), w = 1 - u, yaw = p[P.YAW] + w * 2.5, d = lerp(3.4, 4.55, u);
-      V1.set(p[P.X] + Math.sin(yaw) * d, p[P.Y] + lerp(0.25, 1.72, u), p[P.Z] + Math.cos(yaw) * d);
+      // the riders either side are in the way: go over their heads
+      const over = Math.exp(-(((w * 2.5 - Math.PI / 2) / 0.62) ** 2)) * 1.55;
+      V1.set(p[P.X] + Math.sin(yaw) * d, p[P.Y] + lerp(0.25, 1.72, u) + over, p[P.Z] + Math.cos(yaw) * d);
       V1.y = Math.max(V1.y, terrain.height(V1.x, V1.z) + 0.35);
       cam.getWorldDirection(V2).multiplyScalar(6).add(cam.position);
       cam.position.lerpVectors(cam.position, V1, sat(w * 6));
@@ -342,6 +352,18 @@ export class Session {
     for (const c of this.crates) c.children[0].rotation.y += dt * 0.9;
     const v = me[P.VT], blur = this.profile.settings.motion && this.rig.mode !== 'TV' ? sat((v - 18) / 22) * 0.55 + (me[P.BOOST] === 1 ? 0.6 : 0) : 0;
     stage.speedBlur = this.mode === 'PHOTO' ? 0 : damp(stage.speedBlur, blur, 6, dt);
+    if (this.party > 0 && sdt > 0) {
+      // pairs of cannons down the straight, so the winner rides through the paper
+      this.party -= sdt;
+      const [x, z, yaw] = this.partyAt, fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+      for (let d = 9; d < 40; d += 7.5) {
+        for (const side of [-1, 1]) {
+          V1.set(x + fx * d - fz * 5 * side, 0, z + fz * d + fx * 5 * side);
+          V1.y = H(V1.x, V1.z) + 0.3;
+          stage.fx.confetti(V1, fz * side, -fx * side, sdt);
+        }
+      }
+    }
     if (this.looks[0].wind > 1.2 && dt > 0) stage.fx.drift(cam.position, this.looks[0].wind - 1, stage.view!.dirt, dt, H);
     stage.render(dt, this.focusV);
   }
