@@ -1,0 +1,352 @@
+import { GameAudio } from '../audio/audio';
+import { buildSpec } from '../data/career';
+import { findEvent, type EventDef } from '../data/events';
+import { TRACKS, type TrackId } from '../data/tracks';
+import type { BikeView } from '../render/bikeview';
+import type { QualityId } from '../render/post';
+import { lookFor, sunOf, type Look, type WeatherId } from '../render/sky';
+import { Stage } from '../render/stage';
+import { Hud } from '../ui/hud';
+import { Screens } from '../ui/screens';
+import { WorldLoader, type World } from '../world/loader';
+import { nextEvent, scoreTour, settle, type Outcome } from './career';
+import { Input } from './input';
+import { Paddock } from './paddock';
+import { ASSIST, defaultProfile, saveGhost, saveProfile, wipe, type Profile } from './save';
+import { Session } from './session';
+
+export type State = 'BOOT' | 'MENU' | 'LOADING' | 'RACE' | 'RESULT' | 'REPLAY' | 'PHOTO';
+const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+/** Evening light without floodlights, so the first daytime race reuses every shader. */
+const menuLook = (t: TrackId): Look => ({ ...lookFor(t, 'DUSK'), lamps: 0, envI: 0.95, exposure: 1.18 });
+
+export class App {
+  readonly input = new Input();
+  readonly audio = new GameAudio();
+  readonly stage: Stage;
+  readonly hud: Hud;
+  readonly ui: Screens;
+  state: State = 'BOOT';
+  session: Session | null = null;
+  paddock: Paddock | null = null;
+  outcome: Outcome | null = null;
+  tourResult: ReturnType<typeof scoreTour> | null = null;
+  inTour = false;
+  private world: World | null = null;
+  private ground: Promise<void> = Promise.resolve();
+  private weather: string = '';
+  private last = 0;
+  private readonly riders = new Map<string, BikeView>();
+  private seed = (Math.random() * 1e9) | 0;
+  private stamp = 0;
+  private gpu = '';
+
+  constructor(canvas: HTMLCanvasElement, root: HTMLElement, public profile: Profile, private readonly loader: WorldLoader) {
+    const first = nextEvent(this.profile).track;
+    void this.loader.ground(first, sunOf(menuLook(first)));
+    this.stage = new Stage(canvas, (gpu) => {
+      this.gpu = gpu;
+      return this.quality();
+    });
+    this.hud = new Hud(root, this.input);
+    this.ui = new Screens(root, this);
+    this.input.onAction = (a) => {
+      if (this.state !== 'RACE' || !this.session) return;
+      if (a === 'pause') this.pause();
+      if (this.session.paused) return;
+      if (a === 'reset') this.session.race.reset();
+      if (a === 'camera') this.session.nextCamera();
+    };
+    this.input.onNav = (n) => this.ui.nav(n);
+    this.input.onDevice = () => {
+      this.hud.device();
+      this.ui.device();
+    };
+    for (const e of ['pointerdown', 'keydown'] as const) addEventListener(e, () => this.audio.unlock(), { capture: true });
+    addEventListener('visibilitychange', () => {
+      if (document.hidden && this.state === 'RACE' && !this.session?.paused) this.pause();
+    });
+    addEventListener('beforeunload', () => this.save());
+    this.apply();
+  }
+
+  /** Pick a preset from the graphics hardware unless the rider chose one. */
+  private quality(): QualityId {
+    const q = this.profile.settings.quality, name = this.gpu;
+    if (q !== 'AUTO') return q;
+    if (/SwiftShader|llvmpipe|Basic Render/i.test(name)) return 'LOW';
+    if (/Mali|Adreno|PowerVR|Apple GPU/i.test(name) && matchMedia('(pointer: coarse)').matches) return 'LOW';
+    if (/RTX|Radeon RX|Apple M\d|GTX 1[06]/i.test(name)) return 'HIGH';
+    return 'MEDIUM';
+  }
+
+  apply() {
+    const s = this.profile.settings;
+    this.input.binds = s.binds;
+    this.input.autoGas = s.autoGas;
+    this.input.rumbleOn = s.rumble;
+    this.audio.volumes(s.master, s.music, s.sfx);
+    document.documentElement.style.setProperty('--text', String(s.textScale));
+    document.documentElement.classList.toggle('calm', !s.motion);
+    this.session?.applySettings();
+    this.hud.units = s.units;
+  }
+  setQuality() {
+    this.stage.res = 1;
+    this.stage.setQuality(this.quality());
+    // ground, plants and crowd density are fixed when a scene is built
+    if (this.state === 'MENU') void this.toMenu(true);
+  }
+  save() {
+    this.saved = saveProfile(this.profile);
+  }
+  saved = true;
+
+  // ------------------------------------------------------------------ boot
+  async boot() {
+    this.ui.loading('Riding Dirty', 'Fuelling up');
+    this.frameLoop();
+    await this.stage.init((f) => this.ui.progress(f * 0.4));
+    await this.toMenu(true, 0.4);
+  }
+
+  /** The first look an event is ridden in, and whether its floodlights are needed. */
+  private setting(ev: EventDef) {
+    const w = Array.isArray(ev.weather) ? ev.weather : [ev.weather];
+    return { first: w[0], many: w.length > 1, lamps: w.some((x) => lookFor(ev.track, x).lamps > 0.3) };
+  }
+
+  /** Swap the scene. The ground arrives from the helpers while shaders compile; `warm` waits for both. */
+  private async enter(track: TrackId, weather: WeatherId | 'MENU', from: number, lamps = false, force = false) {
+    const key = `${track}/${weather}/${lamps}/${this.stage.qualityId}`;
+    if (key === this.weather && !force) return;
+    const look = weather === 'MENU' ? menuLook(track) : lookFor(track, weather), sun = sunOf(look);
+    const at = (f: number) => this.ui.progress(from + (1 - from) * f), id = WorldLoader.groundKey(track, sun);
+    this.loader.onProgress = (k, f) => (k === track ? at(f * 0.35) : k === id ? at(0.4 + f * 0.45) : undefined);
+    const land = this.loader.world(track), ground = this.loader.ground(track, sun);
+    this.world = await land;
+    const view = this.stage.enter(this.world, look, lamps || look.lamps > 0.3);
+    this.weather = key;
+    this.ground = ground.then((g) => view.ground.fill(g));
+  }
+
+  private async warm() {
+    await Promise.all([this.stage.warm(), this.ground]);
+    this.ui.progress(1);
+    await tick();
+  }
+
+  /** While the rider is in the menu, get the next event's ground ready, then the other tracks. */
+  private async lookAhead(n: number) {
+    const idle = () => new Promise<void>((r) => setTimeout(r, 400));
+    const ev = nextEvent(this.profile), stale = () => n !== this.stamp;
+    await idle();
+    if (!stale()) await this.loader.ground(ev.track, sunOf(lookFor(ev.track, this.setting(ev).first)));
+    await idle();
+    if (stale()) return;
+    await this.stage.warmStandIns(true);
+    for (const id of Object.keys(TRACKS) as TrackId[]) {
+      await idle();
+      if (stale()) return;
+      await this.loader.world(id);
+    }
+  }
+
+  /** Back to the start line with the menus up. */
+  async toMenu(first = false, from = 0) {
+    const n = ++this.stamp;
+    this.endSession();
+    this.paddock?.dispose();
+    this.paddock = null;
+    const ev = nextEvent(this.profile), track = this.world && !first ? this.world.id : ev.track;
+    if (first || !this.world) {
+      this.state = 'LOADING';
+      this.ui.loading(from ? 'Riding Dirty' : TRACKS[track].name, from ? 'Fuelling up' : 'Setting up the paddock');
+      await tick();
+      await this.enter(track, 'MENU', from, false, true);
+    }
+    if (n !== this.stamp) return;
+    this.paddock = new Paddock(this.stage, this.world!, this.profile, this.riders);
+    if (first) await this.warm();
+    this.paddock.frame(0, false);
+    this.state = 'MENU';
+    this.audio.intensity(1);
+    this.stage.fx.marks.clear();
+    this.ui.home();
+    void this.lookAhead(n);
+  }
+
+  // ------------------------------------------------------------------ racing
+  async start(ev: EventDef, tour = false) {
+    const n = ++this.stamp, p = this.profile;
+    this.inTour = tour;
+    this.outcome = null;
+    this.tourResult = null;
+    p.lastEvent = ev.id;
+    this.save();
+    this.endSession();
+    this.paddock?.dispose();
+    this.paddock = null;
+    const { first, many, lamps } = this.setting(ev), quick = this.weather === `${ev.track}/${first}/${lamps}/${this.stage.qualityId}`;
+    this.state = 'LOADING';
+    if (!quick) {
+      this.ui.loading(ev.name, ev.tip);
+      await tick();
+      await this.enter(ev.track, first, 0, lamps);
+      if (n !== this.stamp) return;
+    } else if (many) this.stage.setLook(lookFor(ev.track, first));
+    this.begin(ev);
+    if (!quick) await this.warm();
+    if (n !== this.stamp) return;
+    // the first frame uploads everything, so draw it before the loading screen goes
+    this.session!.frame(0);
+    this.ui.close();
+    this.last = performance.now();
+    this.state = 'RACE';
+  }
+
+  private begin(ev: EventDef) {
+    const p = this.profile, s = p.settings, L = ev.lesson, mesa = ['HEAT', 'LCQ', 'MAIN'].includes(ev.format);
+    this.stage.res = Math.min(1, this.stage.res + 0.12);
+    this.session = new Session(this.stage, this.world!, p, this.input, this.audio, this.hud, {
+      event: ev, spec: buildSpec(p.bike, p.fitted[p.bike] ?? [], p.setup, ASSIST[s.assist], L?.manual ?? s.manual), level: s.level, name: p.name, number: p.number,
+      gatePick: mesa && p.weekend.gate !== null ? p.weekend.gate : 6, seed: this.seed++, wetTires: (p.fitted[p.bike] ?? []).includes('MUD_TIRES'),
+    }, this.riders);
+    this.session.onOver = () => this.finish();
+    this.input.settle();
+  }
+
+  restart() {
+    const ev = this.session?.race.opt.event;
+    if (ev) void this.start(ev, this.inTour);
+  }
+
+  pause() {
+    const s = this.session;
+    if (!s || this.state !== 'RACE' || s.race.state === 'OVER') return;
+    s.paused = true;
+    this.audio.riding(false);
+    this.audio.intensity(1);
+    this.hud.hide(true);
+    this.ui.pause();
+  }
+  resume() {
+    const s = this.session;
+    if (!s) return;
+    this.ui.close();
+    this.input.settle();
+    s.mode = 'LIVE';
+    s.paused = false;
+    this.state = 'RACE';
+    this.hud.hide(false);
+    this.audio.riding(true);
+    this.last = performance.now();
+  }
+
+  private finish() {
+    const s = this.session!, p = this.profile, ev = s.race.opt.event;
+    const o = (this.outcome = settle(p, s.race));
+    if (o.newBest) {
+      const g = s.ghostData();
+      if (g) saveGhost(ev.id, JSON.stringify(g));
+    }
+    if (this.inTour && p.tour) this.tourResult = scoreTour(p, o.rows);
+    this.save();
+    this.state = 'RESULT';
+    this.hud.hide(true);
+    this.audio.intensity(1);
+    this.ui.results();
+  }
+  /** Next tour round, or the paddock when there is none. */
+  nextRound() {
+    const t = this.profile.tour, ev = t && t.at < t.rounds.length ? findEvent(t.rounds[t.at]) : undefined;
+    if (ev) void this.start(ev, true);
+    else {
+      this.profile.tour = null;
+      this.save();
+      void this.toMenu();
+    }
+  }
+
+  replay() {
+    if (!this.session) return;
+    this.session.startReplay();
+    this.state = 'REPLAY';
+    this.ui.replay();
+  }
+  endReplay() {
+    const s = this.session;
+    if (!s) return;
+    s.mode = 'LIVE';
+    s.rig.mode = this.profile.settings.camera;
+    this.state = 'RESULT';
+    this.audio.riding(true);
+    this.ui.results();
+  }
+  private photoFrom: State = 'RACE';
+  photo() {
+    const s = this.session;
+    if (!s) return;
+    this.photoFrom = this.state === 'REPLAY' ? 'REPLAY' : 'RACE';
+    s.startPhoto();
+    this.state = 'PHOTO';
+    this.hud.hide(true);
+    this.ui.photo();
+  }
+  endPhoto() {
+    const s = this.session;
+    if (!s) return;
+    if (this.photoFrom === 'REPLAY') {
+      s.mode = 'REPLAY';
+      this.state = 'REPLAY';
+      this.ui.replay();
+    } else {
+      s.mode = 'LIVE';
+      s.paused = true;
+      this.state = 'RACE';
+      this.ui.pause();
+    }
+  }
+  /** Render once more and hand the pixels to a download. */
+  snapshot(name = 'riding-dirty') {
+    this.session?.frame(0);
+    this.stage.canvas.toBlob((b) => {
+      if (!b) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(b);
+      a.download = `${name}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }, 'image/png');
+  }
+
+  private endSession() {
+    this.session?.dispose();
+    this.session = null;
+  }
+  eraseAll() {
+    wipe();
+    this.profile = defaultProfile();
+    this.apply();
+    this.save();
+    this.riders.get('PLAYER')?.dispose();
+    this.riders.delete('PLAYER');
+    void this.toMenu();
+  }
+
+  // ------------------------------------------------------------------ loop
+  private frameLoop() {
+    const step = (now: number) => {
+      requestAnimationFrame(step);
+      const dt = Math.min(0.25, (now - this.last) / 1000);
+      this.last = now;
+      this.input.poll(dt);
+      if (this.session && (this.state === 'RACE' || this.state === 'RESULT' || this.state === 'REPLAY' || this.state === 'PHOTO')) {
+        this.session.frame(dt);
+        if (this.state === 'RACE' && !this.session.paused) this.stage.adapt(dt);
+        if (this.state === 'REPLAY') this.ui.replayTick();
+      } else if (this.state === 'MENU' && this.paddock) this.paddock.frame(dt, this.profile.settings.motion);
+    };
+    requestAnimationFrame(step);
+  }
+}
