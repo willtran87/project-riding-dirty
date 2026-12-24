@@ -8,7 +8,7 @@ await p.evaluate(async ([ev, q]) => { app.profile.settings.quality = q; app.setQ
 await p.waitForTimeout(8000);
 console.log(ev, q, size, await p.evaluate(async () => {
   const st = app.stage, S = app.session, gl = st.renderer.getContext(), px = new Uint8Array(4), out = [];
-  app.state = 'FROZEN'; await new Promise((r) => setTimeout(r, 100)); st.res = 1; st.adapt = () => {};
+  app.state = 'FROZEN'; await new Promise((r) => setTimeout(r, 100)); st.pace.reset(); st.pace.frame = () => {}; st.resize();
   const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
   const time = (n = 24) => { const t = []; let calls = 0; for (let i = 0; i < n; i++) { sync(); const a = performance.now(); st.render(1 / 60, st.camera.position); const c = performance.now(); calls += st.renderer.info.render.calls; sync(); t.push([c - a, performance.now() - a]); } t.sort((x, y) => x[1] - y[1]); const m = t[n >> 1]; return `${m[1].toFixed(1)}ms (js ${m[0].toFixed(1)}) ${(st.renderer.info.render.triangles / 1e6).toFixed(1)}M ${(calls / n).toFixed(0)}`; };
   time(12); out.push('all ' + time());

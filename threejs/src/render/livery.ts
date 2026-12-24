@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { inkOn, luminance } from '../core/colour';
 import { canvasTex, text } from './signs';
 import { SLOTS, type Slot } from './assets';
 
@@ -28,12 +29,6 @@ export const SPONSOR_MARK: Record<SponsorId, { text: string; color: string }> = 
   SUNDOWN: { text: 'Sundown', color: '#f3708e' },
   IRONHIDE: { text: 'Ironhide', color: '#7fb0ff' },
 };
-
-export const luminance = (hex: string) => {
-  const c = new THREE.Color(hex);
-  return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-};
-export const inkOn = (hex: string) => (luminance(hex) > 0.28 ? '#15191f' : '#f6f4ec');
 
 function decal(c: CanvasRenderingContext2D, d: DecalId, w: number, h: number, a: string, b: string) {
   c.save();
