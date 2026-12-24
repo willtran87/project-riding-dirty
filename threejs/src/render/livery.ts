@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { canvasTex, checker, text } from './signs';
+import { canvasTex, text } from './signs';
 import { SLOTS, type Slot } from './assets';
 
 export type DecalId = 'CLEAN' | 'STRIPES' | 'CHECKERS' | 'TOPO' | 'LIGHTNING';
@@ -92,7 +92,7 @@ function decal(c: CanvasRenderingContext2D, d: DecalId, w: number, h: number, a:
   c.restore();
 }
 
-/** 2x2 atlas: front plate, side panel, shroud, jersey back. */
+/** Bike graphics: front plate, side panel and shroud, each a quarter of the picture. The rider's are in gear.ts. */
 export function liveryTexture(l: Livery, size = 1024) {
   return canvasTex(size, size, (c) => {
     const k = size / 1024, H = 512;
@@ -137,32 +137,19 @@ export function liveryTexture(l: Livery, size = 1024) {
       const label = spons.text || 'Mesa';
       text(c, label, 256, 190, 130, { align: 'center', stretch: 1.05, skew: -0.16, max: 400, fill: spons.text ? spons.color : inkOn(l.paint), stroke: spons.text ? '#15191f' : undefined, sw: 16 });
     });
-    cell(1, 1, l.jersey, () => {
-      c.fillStyle = l.jersey2;
-      c.beginPath();
-      c.moveTo(0, 0);
-      c.lineTo(H, 0);
-      c.lineTo(H, 60);
-      c.lineTo(256, 130);
-      c.lineTo(0, 60);
-      c.fill();
-      if (l.decal === 'CHECKERS') checker(c, 0, 470, 13, 1, 40, l.jersey2, l.accent);
-      text(c, l.name, 256, 172, 74, { align: 'center', max: 400, fill: inkOn(l.jersey) });
-      text(c, num, 256, 330, 270, { align: 'center', stretch: 0.92, max: 380, fill: inkOn(l.jersey) });
-    });
   });
 }
 
 const MAT: Record<Slot, [number | null, number, number]> = {
   paint1: [null, 0.3, 0], paint2: [null, 0.3, 0], paint3: [null, 0.34, 0], plastic: [0x17191c, 0.46, 0], rubber: [0x17171a, 0.93, 0], engine: [0x35383d, 0.5, 0.65], alloy: [0xb3b7bc, 0.34, 0.95],
   frame: [0xbfc3c8, 0.38, 0.9], anodized: [null, 0.28, 0.9], steel: [0x9b9fa5, 0.27, 1], titanium: [0xa39486, 0.26, 1], seat: [0x1c1e21, 0.86, 0], plate: [0xffffff, 0.38, 0],
-  jersey: [null, 0.88, 0], jersey2: [null, 0.88, 0], pants: [null, 0.85, 0], pants2: [null, 0.85, 0], boot: [null, 0.5, 0], boot2: [0x1b1d20, 0.7, 0], glove: [null, 0.8, 0], helmet: [null, 0.18, 0], helmet2: [null, 0.2, 0], goggle: [0x18191c, 0.6, 0], lens: [0xd98a3a, 0.07, 1],
+  jersey: [null, 0.88, 0], jersey2: [null, 0.88, 0], pants: [null, 0.85, 0], pants2: [null, 0.85, 0], boot: [null, 0.5, 0], boot2: [0x1b1d20, 0.7, 0], glove: [null, 0.8, 0], helmet: [null, 0.18, 0], helmet2: [null, 0.2, 0], goggle: [0x18191c, 0.6, 0], lens: [0xd98a3a, 0.08, 1], strap: [null, 0.8, 0], peak: [null, 0.3, 0],
 };
 
 /** rgb + roughness, and metalness per palette slot. */
 export function paletteFor(l: Livery) {
   const tint: Partial<Record<Slot, string>> = {
-    paint1: l.paint, paint2: l.second, paint3: l.accent, anodized: l.accent, jersey: l.jersey, jersey2: l.jersey2, pants: l.pants, pants2: l.jersey, boot: luminance(l.jersey) > 0.25 ? '#ece9e0' : l.jersey2 === '#111111' ? '#e8e4da' : l.accent, glove: l.jersey2, helmet: l.helmet, helmet2: l.accent,
+    paint1: l.paint, paint2: l.second, paint3: l.accent, anodized: l.accent, jersey: l.jersey, jersey2: l.jersey2, pants: l.pants, pants2: l.jersey, boot: luminance(l.pants) > 0.3 ? '#26292f' : '#e6e3da', glove: l.jersey2, helmet: l.helmet, helmet2: l.accent,
   };
   const A: THREE.Vector4[] = [], B: number[] = [];
   for (const s of SLOTS) {
@@ -172,4 +159,5 @@ export function paletteFor(l: Livery) {
   }
   return { A, B };
 }
-export const PLATE_SLOT = SLOTS.indexOf('plate');
+/** Parts whose colour comes from a picture rather than the palette. */
+export const PRINTED = (['plate', 'jersey', 'pants', 'helmet', 'strap', 'peak'] as Slot[]).map((s) => SLOTS.indexOf(s));
