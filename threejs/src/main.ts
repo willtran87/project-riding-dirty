@@ -15,9 +15,13 @@ function fail(title: string, text: string) {
 }
 
 async function main() {
-  if (!document.createElement('canvas').getContext('webgl2')) return fail('This browser cannot draw the game', 'Riding Dirty needs WebGL 2. Turn on hardware acceleration, or try a current version of Chrome, Edge, Firefox or Safari.');
-  const { App } = await import('./game/app');
-  const app = new App(canvas, ui);
+  // the land takes longest, so its helpers start without waiting for the rest of the game
+  const game = import('./game/app');
+  const [{ loadProfile }, { nextEvent }, { WorldLoader }] = await Promise.all([import('./game/save'), import('./game/career'), import('./world/loader')]);
+  const profile = loadProfile(), loader = new WorldLoader();
+  void loader.world(nextEvent(profile).track);
+  const { App } = await game;
+  const app = new App(canvas, ui, profile, loader);
   if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).app = app;
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
@@ -28,5 +32,7 @@ async function main() {
 }
 main().catch((e) => {
   console.error(e);
+  // only look for the cause now: a second graphics context costs a third of a second
+  if (!document.createElement('canvas').getContext('webgl2')) return fail('This browser cannot draw the game', 'Riding Dirty needs WebGL 2. Turn on hardware acceleration, or try a current version of Chrome, Edge, Firefox or Safari.');
   fail('The game could not start', 'Reload the page to try again. If it keeps happening, pick a lower graphics setting.');
 });

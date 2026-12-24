@@ -1,8 +1,7 @@
 import * as THREE from 'three';
-import { clamp, lerp, sat, smooth } from '../core/math';
-import type { SurfaceKind, TrackId } from '../data/tracks';
-import type { Scenery } from '../world/scenery';
-import { CN, FINE, FN, TILE, type Terrain, type Tile } from '../world/terrain';
+import type { TrackId } from '../data/tracks';
+import type { GroundMesh, GroundPart } from '../world/groundmesh';
+import { CN, FN, TILE, type Terrain } from '../world/terrain';
 import { GLOBALS } from './chunks';
 import type { GroundTex } from './groundtex';
 
@@ -20,10 +19,6 @@ const PAL: Record<TrackId, Pal> = {
   QUARRY: { dirt: [0x5a412d, 0x8b6748, 0xb8946c], line: 0x4c3524, off: [0x7a634a, 0xa38d6e], grass: [0x5f6433, 0x8c8447], rock: [0x6d6257, 0x9c8f7e, 0xb8a78d], sand: 0xc9a473, cover: 0.34 },
   PINE: { dirt: [0x35281e, 0x57432f, 0x7f664a], line: 0x2b2018, off: [0x3f3222, 0x5b4a30], grass: [0x2c3d1a, 0x55652c], rock: [0x4f5350, 0x767b75, 0x959a90], sand: 0x8a7453, cover: 0.8 },
   MESA: { dirt: [0x6f3a22, 0xa35d38, 0xcb8a5e], line: 0x5c301c, off: [0xa86440, 0xc98d64], grass: [0x7f7a3f, 0xa9984f], rock: [0x7c3d23, 0xb06238, 0xcf8a58], sand: 0xdca169, cover: 0.12 },
-};
-
-const KIND: Partial<Record<SurfaceKind, [number, number, number, number]>> = {
-  MUD: [1, 0, 0, 0], WATER: [1, 0, 0, 0], SAND: [0, 1, 0, 0], LOOSE: [0, 0, 0.75, 0], GRAVEL: [0, 0, 1, 0.25], ROCK: [0, 0, 0.1, 1],
 };
 
 /** Index buffers for every LOD of an N x N grid with a skirt ring. */
@@ -53,6 +48,25 @@ function lodIndices(N: number, steps: number[]) {
   });
 }
 
+export function groundMaterial(uniforms: Record<string, THREE.IUniform>) {
+  const m = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
+  m.customProgramCacheKey = () => 'ground';
+  m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, uniforms);
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 aT; attribute vec4 aK; varying vec4 vT; varying vec4 vK; varying vec3 vW; varying vec3 vWN;')
+      .replace('#include <fog_vertex>', '#include <fog_vertex>\nvT = aT; vK = aK; vW = (modelMatrix * vec4(transformed, 1.)).xyz; vWN = normal;');
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\n' + PARS)
+      .replace('#include <map_fragment>', BODY)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
+      .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gN, 0.)).xyz);')
+      .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace('getSunLightInfo( sunLight, directLight );', 'getSunLightInfo( sunLight, directLight ); directLight.color *= vT.z * mix(1., vT.w, smoothstep(uFar * .8, uFar, vFogDepth));'))
+      .replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse *= gAO; reflectedLight.indirectSpecular *= gAO;');
+  };
+  return m;
+}
+
 interface TileMesh {
   mesh: THREE.Mesh;
   fine: boolean;
@@ -70,7 +84,7 @@ export class Ground {
   readonly uniforms: Record<string, THREE.IUniform>;
   lodScale = 1;
 
-  constructor(readonly terrain: Terrain, tex: GroundTex, private readonly sunDir: THREE.Vector3) {
+  constructor(readonly terrain: Terrain, tex: GroundTex) {
     const p = PAL[terrain.course.def.id];
     const col = (h: number) => ({ value: new THREE.Color(h) });
     this.uniforms = {
@@ -79,195 +93,33 @@ export class Ground {
       cG0: col(p.grass[0]), cG1: col(p.grass[1]), cR0: col(p.rock[0]), cR1: col(p.rock[1]), cR2: col(p.rock[2]), cS: col(p.sand),
       uHw: { value: terrain.course.hw }, uCover: { value: p.cover }, uWet: GLOBALS.uWet, uTime: GLOBALS.uTime, uFar: { value: 170 },
     };
-    this.material = this.makeMaterial();
+    this.material = groundMaterial(this.uniforms);
   }
 
-  private makeMaterial() {
-    const m = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
-    m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, this.uniforms);
-      s.vertexShader = s.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec4 aT; attribute vec4 aK; varying vec4 vT; varying vec4 vK; varying vec3 vW; varying vec3 vWN;')
-        .replace('#include <fog_vertex>', '#include <fog_vertex>\nvT = aT; vK = aK; vW = (modelMatrix * vec4(transformed, 1.)).xyz; vWN = normal;');
-      s.fragmentShader = s.fragmentShader
-        .replace('#include <common>', '#include <common>\n' + PARS)
-        .replace('#include <map_fragment>', BODY)
-        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
-        .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gN, 0.)).xyz);')
-        .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace('getSunLightInfo( sunLight, directLight );', 'getSunLightInfo( sunLight, directLight ); directLight.color *= vT.z * mix(1., vT.w, smoothstep(uFar * .8, uFar, vFogDepth));'))
-        .replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse *= gAO; reflectedLight.indirectSpecular *= gAO;');
-    };
-    return m;
-  }
-
-  /** Build tile geometry; generator so loading can show progress. */
-  *build(scenery: Scenery): Generator<number> {
-    const T = this.terrain, all = [...T.tiles.values()];
-    const shade = this.treeShade(scenery);
-    const kinds = this.kindArrays();
-    let i = 0;
-    for (const t of all) {
-      this.addTile(t, shade, kinds);
-      if (++i % 8 === 0) yield i / all.length;
+  /** Put up the finished tiles. */
+  fill(g: GroundMesh) {
+    for (const t of g.tiles) {
+      const m = this.mesh(t, (t.fine ? this.fineIdx : this.coarseIdx)[2]);
+      m.position.set(t.x, 0, t.z);
+      m.receiveShadow = true;
+      m.matrixAutoUpdate = false;
+      m.updateMatrix();
+      this.tiles.push({ mesh: m, fine: t.fine, cx: t.x + TILE / 2, cz: t.z + TILE / 2, lod: 2 });
     }
-    this.addFar();
-    yield 1;
+    if (g.far) this.mesh(g.far, new THREE.BufferAttribute(g.far.idx, 1));
   }
-
-  private kindArrays() {
-    const c = this.terrain.course, n = c.n, out = [0, 1, 2, 3].map(() => new Float32Array(n));
-    for (let i = 0; i < n; i++)
-      for (let q = -5; q <= 5; q++) {
-        const k = KIND[c.kind[c.idx(i + q)]];
-        if (k) for (let e = 0; e < 4; e++) out[e][i] += k[e] / 11;
-      }
-    return out;
-  }
-
-  /** Soft tree and prop shadows on a 2 m grid for everything past the shadow map. */
-  private treeShade(sc: Scenery) {
-    const T = this.terrain, W = (T.nx * TILE) / 2 + 1, H = (T.nz * TILE) / 2 + 1, a = new Float32Array(W * H).fill(1);
-    const x0 = T.x0 * TILE, z0 = T.z0 * TILE;
-    const sx = -this.sunDir.x, sz = -this.sunDir.z, cot = Math.min(4, Math.hypot(sx, sz) / Math.max(0.08, this.sunDir.y));
-    const l = Math.hypot(sx, sz) || 1, ux = sx / l, uz = sz / l;
-    const blob = (x: number, z: number, r: number, len: number, k: number) => {
-      const steps = Math.max(1, Math.ceil(len / r));
-      for (let s = 0; s <= steps; s++) {
-        const f = s / steps, cx = (x + ux * len * f - x0) / 2, cz = (z + uz * len * f - z0) / 2, R = (r * (1 - f * 0.65)) / 2 + 0.7;
-        for (let j = Math.floor(cz - R); j <= cz + R; j++)
-          for (let i = Math.floor(cx - R); i <= cx + R; i++) {
-            if (i < 0 || j < 0 || i >= W || j >= H) continue;
-            const d = Math.hypot(i - cx, j - cz) / R;
-            if (d < 1) a[j * W + i] = Math.min(a[j * W + i], 1 - k * (1 - d * d) * (1 - f * 0.3));
-          }
-      }
-    };
-    for (const cell of sc.plants.values())
-      for (const p of cell) {
-        if (p.k.startsWith('pine')) blob(p.x, p.z, 3.3 * p.s, Math.min(26, 13 * p.s * cot), 0.8);
-        else if (p.k === 'aspen') blob(p.x + ux * 5 * cot * p.s, p.z + uz * 5 * cot * p.s, 3 * p.s, 5 * p.s * cot, 0.65);
-        else if (p.k.startsWith('rock') && p.s > 1) blob(p.x, p.z, 1.2 * p.s, 1.2 * cot * p.s, 0.6);
-      }
-    return { a, W, H, x0, z0 };
-  }
-
-  /** March toward the sun over the coarse land so hills and quarry benches throw long shadows. */
-  private sunVisible(x: number, y: number, z: number) {
-    const T = this.terrain, d = this.sunDir;
-    const h = Math.hypot(d.x, d.z);
-    if (h < 0.05) return 1;
-    const ux = d.x / h, uz = d.z / h, rise = d.y / h;
-    let vis = 1, t = 2.5;
-    for (let i = 0; i < 15; i++) {
-      const gap = y + 0.5 + rise * t - T.height(x + ux * t, z + uz * t);
-      vis = Math.min(vis, 0.5 + (gap / (t * 0.09 + 0.6)) * 0.5);
-      if (vis <= 0) return 0;
-      t *= 1.36;
-    }
-    return sat(vis);
-  }
-
-  private addTile(t: Tile, shade: ReturnType<Ground['treeShade']>, kinds: Float32Array[]) {
-    const fine = !!t.fine, N = fine ? FN : CN, st = fine ? FINE : 2, src = t.fine ?? t.coarse, T = this.terrain, c = T.course;
-    const P = 4 * (N - 1), V = N * N + P;
-    const pos = new Float32Array(V * 3), nor = new Int8Array(V * 4), aT = new Float32Array(V * 4), aK = new Uint8Array(V * 4);
-    // sun visibility on a 2 m lattice (4 m far from the action)
-    const S = CN, vis = new Float32Array(S * S), q = fine ? 1 : 2;
-    for (let b = 0; b < S; b += q) for (let a = 0; a < S; a += q) vis[b * S + a] = this.sunVisible(t.x + a * 2, t.coarse && !fine ? t.coarse[b * S + a] : src[b * 4 * N + a * 4], t.z + b * 2);
-    if (q === 2) for (let b = 0; b < S; b++) for (let a = 0; a < S; a++) {
-      const a0 = a & ~1, b0 = b & ~1, a1 = Math.min(S - 1, a0 + 2), b1 = Math.min(S - 1, b0 + 2);
-      if (a & 1 || b & 1) vis[b * S + a] = (vis[b0 * S + a0] + vis[b0 * S + (a & 1 ? a1 : a0)] + vis[(b & 1 ? b1 : b0) * S + a0] + vis[(b & 1 ? b1 : b0) * S + (a & 1 ? a1 : a0)]) / 4;
-    }
-    const sx = Math.round((t.x - shade.x0) / 2), sz = Math.round((t.z - shade.z0) / 2);
-    const bil = (arr: Float32Array, W: number, u: number, v: number, H: number) => {
-      const i = Math.min(W - 2, Math.floor(u)), j = Math.min(H - 2, Math.floor(v)), f = u - i, g = v - j, k = j * W + i;
-      return lerp(lerp(arr[k], arr[k + 1], f), lerp(arr[k + W], arr[k + W + 1], f), g);
-    };
-    const hAt = (a: number, b: number) => (a >= 0 && b >= 0 && a < N && b < N ? src[b * N + a] : T.height(t.x + a * st, t.z + b * st));
-    let lo = 1e9, hi = -1e9;
-    for (let b = 0; b < N; b++)
-      for (let a = 0; a < N; a++) {
-        const o = b * N + a, y = src[o];
-        lo = Math.min(lo, y);
-        hi = Math.max(hi, y);
-        pos[o * 3] = a * st;
-        pos[o * 3 + 1] = y;
-        pos[o * 3 + 2] = b * st;
-        const dx = hAt(a - 1, b) - hAt(a + 1, b), dz = hAt(a, b - 1) - hAt(a, b + 1), l = 127 / Math.hypot(dx, 2 * st, dz);
-        nor[o * 4] = dx * l;
-        nor[o * 4 + 1] = 2 * st * l;
-        nor[o * 4 + 2] = dz * l;
-        const u = (a * st) / 2, v = (b * st) / 2;
-        const lat = t.lat ? clamp(t.lat[o], -60, 60) : 60;
-        let line = 60;
-        if (t.lat && t.chain && Math.abs(lat) < 14) {
-          line = lat - c.sample(c.line, t.chain[o]);
-          const s = c.idx(Math.round(t.chain[o])), e = 1 - smooth(c.hw, c.hw + 2.5, Math.abs(lat));
-          for (let k = 0; k < 4; k++) aK[o * 4 + k] = kinds[k][s] * e * 255;
-        }
-        aT[o * 4] = lat;
-        aT[o * 4 + 1] = line;
-        aT[o * 4 + 2] = bil(vis, S, u, v, S);
-        aT[o * 4 + 3] = bil(shade.a, shade.W, u + sx, v + sz, shade.H);
-      }
-    // skirt: perimeter copy, dropped
-    const e = N - 1;
-    for (let k = 0; k < P; k++) {
-      const s = k < e ? k : k < 2 * e ? (k - e) * N + e : k < 3 * e ? e * N + (e - (k - 2 * e)) : (e - (k - 3 * e)) * N, o = N * N + k;
-      pos[o * 3] = pos[s * 3];
-      pos[o * 3 + 1] = pos[s * 3 + 1] - 2.2;
-      pos[o * 3 + 2] = pos[s * 3 + 2];
-      for (let j = 0; j < 4; j++) {
-        nor[o * 4 + j] = nor[s * 4 + j];
-        aT[o * 4 + j] = aT[s * 4 + j];
-        aK[o * 4 + j] = aK[s * 4 + j];
-      }
-    }
+  private mesh(t: GroundPart, index: THREE.BufferAttribute) {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(nor, 4, true));
-    g.setAttribute('aT', new THREE.BufferAttribute(aT, 4));
-    g.setAttribute('aK', new THREE.BufferAttribute(aK, 4, true));
-    const lod = 2;
-    g.setIndex((fine ? this.fineIdx : this.coarseIdx)[lod]);
-    g.boundingBox = new THREE.Box3(new THREE.Vector3(0, lo, 0), new THREE.Vector3(TILE, hi, TILE));
+    g.setAttribute('position', new THREE.BufferAttribute(t.pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(t.nor, 4, true));
+    g.setAttribute('aT', new THREE.BufferAttribute(t.aT, 4));
+    g.setAttribute('aK', new THREE.BufferAttribute(t.aK, 4, true));
+    g.setIndex(index);
+    g.boundingBox = new THREE.Box3(new THREE.Vector3(...t.min), new THREE.Vector3(...t.max));
     g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
-    const mesh = new THREE.Mesh(g, this.material);
-    mesh.position.set(t.x, 0, t.z);
-    mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
-    this.group.add(mesh);
-    this.tiles.push({ mesh, fine, cx: t.x + TILE / 2, cz: t.z + TILE / 2, lod });
-  }
-
-  /** Land out to the horizon on a coarse grid with the playable area cut out. */
-  private addFar() {
-    const T = this.terrain, S = 64, R = 26;
-    const i0 = T.x0 - R, j0 = T.z0 - R, W = T.nx + R * 2 + 1, H = T.nz + R * 2 + 1;
-    const V = W * H, pos = new Float32Array(V * 3), aT = new Float32Array(V * 4), aK = new Uint8Array(V * 4);
-    for (let j = 0; j < H; j++)
-      for (let i = 0; i < W; i++) {
-        const o = j * W + i, x = (i0 + i) * S, z = (j0 + j) * S;
-        pos.set([x, T.land(x, z), z], o * 3);
-        aT.set([60, 60, 1, 1], o * 4);
-      }
-    const idx: number[] = [];
-    for (let j = 0; j < H - 1; j++)
-      for (let i = 0; i < W - 1; i++) {
-        if (i >= R && i < R + T.nx && j >= R && j < R + T.nz) continue;
-        const a = j * W + i;
-        idx.push(a, a + W, a + 1, a + 1, a + W, a + W + 1);
-      }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('aT', new THREE.BufferAttribute(aT, 4));
-    g.setAttribute('aK', new THREE.BufferAttribute(aK, 4, true));
-    g.setIndex(idx);
-    g.computeVertexNormals();
     const m = new THREE.Mesh(g, this.material);
-    m.receiveShadow = false;
     this.group.add(m);
+    return m;
   }
 
   update(cam: THREE.Vector3) {

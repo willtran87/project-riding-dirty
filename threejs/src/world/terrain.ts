@@ -5,6 +5,7 @@ import { Course, type Proj } from './course';
 export const TILE = 64; // metres
 export const FINE = 0.5; // metres between fine samples
 export const FN = TILE / FINE + 1; // 129
+const S8 = 8; // metres between influence samples
 export const CN = 33; // coarse samples per tile edge (2 m)
 
 export interface Tile {
@@ -33,16 +34,19 @@ export class Terrain {
   readonly avgY: number;
   private readonly noise: Noise2;
   private readonly noise2: Noise2;
-  private infl: { x: number; y: number; z: number }[] = [];
-  // coarse influence lattice (8 m) for the height the course pulls the land to
-  private gx = 0;
-  private gz = 0;
-  private gw = 0;
-  private gh = 0;
-  private gH!: Float32Array;
-  private gD!: Float32Array;
+  private readonly grid: (Tile | undefined)[] = [];
+  private readonly infl: Float64Array;
+  // coarse influence lattice (8 m) for the height the course pulls the land to, filled in as it is needed
+  private readonly gx: number;
+  private readonly gz: number;
+  private readonly gw: number;
+  private readonly gh: number;
+  private readonly gH: Float32Array;
+  /** Distance to the course, -1 where not worked out yet. */
+  private readonly gD: Float32Array;
 
-  constructor(readonly course: Course) {
+  /** `tiles` that were already built elsewhere, if any. */
+  constructor(readonly course: Course, tiles: Tile[] = []) {
     const c = course, m = c.def.margin;
     this.noise = new Noise2(c.def.seed);
     this.noise2 = new Noise2(c.def.seed + 77);
@@ -61,8 +65,24 @@ export class Terrain {
     this.z0 = Math.floor((az - m) / TILE);
     this.nx = Math.ceil((bx + m) / TILE) - this.x0;
     this.nz = Math.ceil((bz + m) / TILE) - this.z0;
-    for (let i = 0; i < c.n; i += 6) this.infl.push({ x: c.x[i], y: c.y[i], z: c.z[i] });
-    this.buildInfluence();
+    this.infl = new Float64Array(Math.ceil(c.n / 6) * 3);
+    for (let i = 0, k = 0; i < c.n; i += 6) {
+      this.infl[k++] = c.x[i];
+      this.infl[k++] = c.y[i];
+      this.infl[k++] = c.z[i];
+    }
+    this.gx = this.x0 * TILE - S8 * 2;
+    this.gz = this.z0 * TILE - S8 * 2;
+    this.gw = (this.nx * TILE) / S8 + 5;
+    this.gh = (this.nz * TILE) / S8 + 5;
+    this.gH = new Float32Array(this.gw * this.gh);
+    this.gD = new Float32Array(this.gw * this.gh).fill(-1);
+    for (const t of tiles) this.addTile(t);
+  }
+
+  addTile(t: Tile) {
+    this.tiles.set(this.key(t.tx, t.tz), t);
+    this.grid[(t.tx - this.x0) * this.nz + t.tz - this.z0] = t;
   }
 
   private key(tx: number, tz: number) {
@@ -71,31 +91,22 @@ export class Terrain {
 
   private influenceAt(x: number, z: number) {
     let sw = 0, sh = 0, d2 = 1e12;
-    for (const p of this.infl) {
-      const dx = x - p.x, dz = z - p.z;
+    const f = this.infl;
+    for (let i = 0; i < f.length; i += 3) {
+      const dx = x - f[i], dz = z - f[i + 2];
       const q = dx * dx + dz * dz;
       if (q < d2) d2 = q;
       const w = 1 / ((q + 60) * Math.sqrt(q + 60));
       sw += w;
-      sh += w * p.y;
+      sh += w * f[i + 1];
     }
     return { h: sh / sw, d: Math.sqrt(d2) };
   }
 
-  private buildInfluence() {
-    const S = 8;
-    this.gx = this.x0 * TILE - S * 2;
-    this.gz = this.z0 * TILE - S * 2;
-    this.gw = (this.nx * TILE) / S + 5;
-    this.gh = (this.nz * TILE) / S + 5;
-    this.gH = new Float32Array(this.gw * this.gh);
-    this.gD = new Float32Array(this.gw * this.gh);
-    for (let j = 0; j < this.gh; j++)
-      for (let i = 0; i < this.gw; i++) {
-        const r = this.influenceAt(this.gx + i * S, this.gz + j * S);
-        this.gH[j * this.gw + i] = r.h;
-        this.gD[j * this.gw + i] = r.d;
-      }
+  private influence(k: number) {
+    const r = this.influenceAt(this.gx + (k % this.gw) * S8, this.gz + Math.floor(k / this.gw) * S8);
+    this.gH[k] = r.h;
+    this.gD[k] = r.d;
   }
 
   /** Natural land without the course cut into it. Defined everywhere (used for the horizon too). */
@@ -104,6 +115,10 @@ export class Terrain {
     let h: number, d: number;
     if (u >= 0 && v >= 0 && u < this.gw - 1 && v < this.gh - 1) {
       const i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, k = j * this.gw + i, w = this.gw;
+      if (this.gD[k] < 0) this.influence(k);
+      if (this.gD[k + 1] < 0) this.influence(k + 1);
+      if (this.gD[k + w] < 0) this.influence(k + w);
+      if (this.gD[k + w + 1] < 0) this.influence(k + w + 1);
       const bl = (g: Float32Array) => lerp(lerp(g[k], g[k + 1], a), lerp(g[k + w], g[k + w + 1], a), b);
       h = bl(this.gH);
       d = bl(this.gD);
@@ -135,11 +150,11 @@ export class Terrain {
     }
   }
 
-  /** Build all tiles; yields so a loading screen can breathe. */
-  *build(): Generator<number> {
+  /** Build every tile, or one helper's share of them. Yields its progress. */
+  *build(me = 0, of = 1): Generator<number> {
     const c = this.course, reach = c.hw + 24;
     const S = 2;
-    const total = this.nx * this.nz;
+    const total = this.nx * this.nz, seen = [0, 0];
     // which tiles does the corridor touch?
     const near = new Map<number, number[]>();
     for (let i = 0; i < c.n; i++) {
@@ -157,13 +172,15 @@ export class Terrain {
     for (let j = 0; j < this.nz; j++)
       for (let i = 0; i < this.nx; i++) {
         const tx = this.x0 + i, tz = this.z0 + j, x = tx * TILE, z = tz * TILE;
+        const list = near.get(this.key(tx, tz));
+        // tiles on the course cost far more than the rest, so each kind is dealt out separately
+        if (seen[list ? 1 : 0]++ % of !== me) continue;
         const coarse = new Float32Array(CN * CN);
         for (let b = 0; b < CN; b++) for (let a = 0; a < CN; a++) coarse[b * CN + a] = this.land(x + a * S, z + b * S);
         const tile: Tile = { tx, tz, x, z, fine: null, lat: null, chain: null, coarse };
-        const list = near.get(this.key(tx, tz));
         if (list) this.carve(tile, list);
-        this.tiles.set(this.key(tx, tz), tile);
-        if (++done % 6 === 0) yield done / total;
+        this.addTile(tile);
+        if (++done % 6 === 0) yield (done * of) / total;
       }
     yield 1;
   }
@@ -172,6 +189,17 @@ export class Terrain {
     const c = this.course, N = FN;
     const fine = new Float32Array(N * N), lat = new Float32Array(N * N), chain = new Float32Array(N * N);
     const hw = c.hw, m0 = hw + 3.2, m1 = hw + 19;
+    // which course samples could be the closest one for each 8 x 8 block; the rest never need checking
+    const B = 8, W = Math.ceil(N / B), R = (B - 1) * FINE * Math.SQRT1_2, close: number[][] = [];
+    for (let j = 0; j < W; j++)
+      for (let i = 0; i < W; i++) {
+        const cx = t.x + (i * B + (B - 1) / 2) * FINE, cz = t.z + (j * B + (B - 1) / 2) * FINE;
+        let lo = 1e12;
+        for (let k = 0; k < list.length; k += 5) lo = Math.min(lo, (cx - c.x[list[k]]) ** 2 + (cz - c.z[list[k]]) ** 2);
+        const reach = (Math.sqrt(lo) + R * 2 + 0.01) ** 2, l: number[] = [];
+        for (let k = 0; k < list.length; k += 5) if ((cx - c.x[list[k]]) ** 2 + (cz - c.z[list[k]]) ** 2 <= reach) l.push(k);
+        close.push(l);
+      }
     for (let b = 0; b < N; b++) {
       const z = t.z + b * FINE;
       const cv = b / 4, cj = Math.min(CN - 2, Math.floor(cv)), fv = cv - cj;
@@ -181,8 +209,9 @@ export class Terrain {
         const q = cj * CN + ci;
         const base = lerp(lerp(t.coarse[q], t.coarse[q + 1], fu), lerp(t.coarse[q + CN], t.coarse[q + CN + 1], fu), fv);
         let best = 0, bd = 1e12;
-        for (let k = 0; k < list.length; k += 5) {
-          const i = list[k], dx = x - c.x[i], dz = z - c.z[i], e = dx * dx + dz * dz;
+        const cand = close[(b >> 3) * W + (a >> 3)];
+        for (let n = 0; n < cand.length; n++) {
+          const k = cand[n], i = list[k], dx = x - c.x[i], dz = z - c.z[i], e = dx * dx + dz * dz;
           if (e < bd) {
             bd = e;
             best = k;
@@ -226,7 +255,8 @@ export class Terrain {
   }
 
   tileAt(x: number, z: number) {
-    return this.tiles.get(this.key(Math.floor(x / TILE), Math.floor(z / TILE)));
+    const i = Math.floor(x / TILE) - this.x0, j = Math.floor(z / TILE) - this.z0;
+    return i < 0 || j < 0 || i >= this.nx || j >= this.nz ? undefined : this.grid[i * this.nz + j];
   }
 
   height(x: number, z: number): number {

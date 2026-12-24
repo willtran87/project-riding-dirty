@@ -1,43 +1,24 @@
 import * as THREE from 'three';
 import { rng, sat, smooth } from '../core/math';
-import { TRACKS, type TrackId } from '../data/tracks';
-import { Course } from '../world/course';
-import { Scenery } from '../world/scenery';
-import { Terrain } from '../world/terrain';
+import type { TrackId } from '../data/tracks';
+import type { World } from '../world/loader';
 import { Assets } from './assets';
 import { GLOBALS, patchChunks } from './chunks';
 import { Flora, solidMaterial } from './flora';
 import { Fx } from './fx';
 import { Ground } from './ground';
 import { bakeGround, type GroundTex } from './groundtex';
+import { compileScene, precompile } from './precompile';
 import { Post, QUALITY, type Quality, type QualityId } from './post';
 import { Props } from './props';
 import { mixLook, Sky, type Look } from './sky';
-
-export interface World {
-  id: TrackId;
-  course: Course;
-  terrain: Terrain;
-  scenery: Scenery;
-}
-
-/** Physics-side world, cached so switching events on the same track is instant. */
-const worlds = new Map<TrackId, World>();
-export function* loadWorld(id: TrackId): Generator<number, World> {
-  const hit = worlds.get(id);
-  if (hit) return hit;
-  const course = new Course(TRACKS[id]);
-  yield 0.05;
-  const terrain = new Terrain(course);
-  for (const p of terrain.build()) yield 0.05 + p * 0.8;
-  const scenery = new Scenery(course, terrain);
-  yield 1;
-  const w = { id, course, terrain, scenery };
-  worlds.set(id, w);
-  return w;
-}
+import { standIns } from './standins';
+import { waterMaterial } from './water';
 
 const DUST: Record<TrackId, number> = { QUARRY: 0xb08455, PINE: 0x7a5c40, MESA: 0xc4743f };
+
+/** Floodlights lit at once, always the nearest ones. */
+const LAMPS = 5;
 
 /** All the visuals for one loaded event. */
 export class WorldView {
@@ -53,7 +34,7 @@ export class WorldView {
   constructor(readonly world: World, stage: Stage, look: Look, lamps: boolean) {
     const q = stage.quality;
     this.dirt = new THREE.Color(DUST[world.id]);
-    this.ground = new Ground(world.terrain, stage.tex, stage.sky.sunDir);
+    this.ground = new Ground(world.terrain, stage.tex);
     this.ground.lodScale = q.lod;
     this.flora = new Flora(stage.assets, world.scenery, stage.tex, { a2c: q.msaa > 0, range: q.range, grass: q.grass, shadowFar: q.shadowFar });
     this.props = new Props(stage.assets, world.scenery, q.crowd);
@@ -62,32 +43,17 @@ export class WorldView {
     this.makeWater(stage.tex);
     this.horizon(stage.assets, stage.tex);
     if (lamps)
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < LAMPS; i++) {
         const l = new THREE.SpotLight(0xffe9c6, 0, 130, 1.12, 0.85, 0.45);
         this.lamps.push(l);
         this.root.add(l, l.target);
       }
   }
-  *build(): Generator<number> {
-    yield* this.ground.build(this.world.scenery);
-  }
 
   private makeWater(tex: GroundTex) {
     const { course: c, terrain: T, scenery } = this.world;
     if (!scenery.water.length) return;
-    const m = new THREE.MeshStandardMaterial({ color: 0x2b2f22, roughness: 0.06, metalness: 0, transparent: true });
-    m.customProgramCacheKey = () => 'water';
-    m.onBeforeCompile = (s) => {
-      s.uniforms.uTime = GLOBALS.uTime;
-      s.uniforms.uNA = { value: tex.nrmA };
-      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float aE; varying float vE; varying vec3 vWp;').replace('#include <fog_vertex>', '#include <fog_vertex>\nvE = aE; vWp = (modelMatrix * vec4(transformed, 1.)).xyz;');
-      s.fragmentShader = s.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vE; varying vec3 vWp; uniform float uTime; uniform sampler2D uNA;')
-        .replace('#include <normal_fragment_maps>', `{ vec2 p = vWp.xz; float t = uTime;
-          vec2 g = (texture2D(uNA, p * .21 + t * vec2(.05, .03)).xy + texture2D(uNA, p * .34 - t * vec2(.04, -.06)).xy + texture2D(uNA, p * .83 + t * vec2(.09, -.07)).xy - 1.5) * .34;
-          normal = normalize((viewMatrix * vec4(g.x, 1., g.y, 0.)).xyz); }`)
-        .replace('#include <opaque_fragment>', 'float fr = pow(1. - max(dot(normal, normalize(vViewPosition)), 0.), 3.); diffuseColor.a = (.62 + .36 * fr) * smoothstep(0., .22, vE);\n#include <opaque_fragment>');
-    };
+    const m = waterMaterial(tex);
     this.mats.push(m);
     for (const w of scenery.water) {
       const L = 24, A = w.s0 - 9, B = w.s1 + 9, n = Math.round(B - A);
@@ -113,7 +79,6 @@ export class WorldView {
       g.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
       g.setAttribute('aE', new THREE.Float32BufferAttribute(e, 1));
       g.setIndex(idx);
-      m.side = THREE.DoubleSide;
       const mesh = new THREE.Mesh(g, m);
       mesh.receiveShadow = true;
       mesh.renderOrder = 3;
@@ -184,15 +149,21 @@ export class Stage {
   /** Resolution multiplier, lowered automatically when frames run long. */
   res = 1;
   private slow = 0;
+  private effects: Promise<unknown> = Promise.resolve();
   private readonly amb = new THREE.Color();
 
-  constructor(readonly canvas: HTMLCanvasElement, q: QualityId) {
+  /** `pick` chooses the preset once the graphics hardware is known. */
+  constructor(readonly canvas: HTMLCanvasElement, pick: (gpu: string) => QualityId) {
     patchChunks();
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: false });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.info.autoReset = false;
+    // reading shader logs makes the page wait for the driver: add ?shaders to the address when working on them
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV && new URLSearchParams(location.search).has('shaders');
+    const gl = this.renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const q = pick(String((ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER) || ''));
     this.qualityId = q;
     this.quality = QUALITY[q];
     this.sky = new Sky(this.renderer, this.scene);
@@ -200,9 +171,15 @@ export class Stage {
   }
 
   async init(progress: (f: number) => void) {
-    await Promise.all([this.assets.load(progress), document.fonts?.load('900 40px "Archivo Variable"').catch(() => null)]);
-    this.tex = bakeGround(this.renderer, this.quality.shadow > 1024 ? 1024 : 512);
     this.setQuality(this.qualityId, true);
+    // nothing draws until `warm`, so the effects and sky can go on compiling while the scene is built
+    this.effects = Promise.all([this.effects, precompile(this.renderer, [this.sky.mat], this.post.composer.inputBuffer)]);
+    const bake = bakeGround(this.renderer, this.quality.shadow > 1024 ? 1024 : 512);
+    const models = this.assets.load(progress);
+    this.sky.prime();
+    this.effects = Promise.all([this.effects, this.warmStandIns()]).then(() => this.rehearse());
+    await Promise.all([models, document.fonts?.load('900 40px "Archivo Variable"').catch(() => null)]);
+    this.tex = await bake;
   }
 
   setQuality(id: QualityId, force = false) {
@@ -214,6 +191,7 @@ export class Stage {
     this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.setSize(innerWidth, innerHeight, false);
     this.post = new Post(this.renderer, this.scene, this.camera, this.quality);
+    this.effects = this.post.precompile();
     if (this.fx) {
       this.scene.remove(this.fx.group);
       this.fx.dispose();
@@ -263,13 +241,14 @@ export class Stage {
     this.setLook(mixLook(a, b, t), env);
   }
 
-  *enter(world: World, look: Look, lamps = look.lamps > 0.3): Generator<number> {
+  /** Swap in a world. Its ground mesh follows through `view.ground.fill`. */
+  enter(world: World, look: Look, lamps = look.lamps > 0.3) {
     this.leave();
     this.setLook(look);
     this.view = new WorldView(world, this, look, lamps);
-    yield* this.view.build();
     this.scene.add(this.view.root);
     this.fx.marks.clear();
+    return this.view;
   }
   leave() {
     if (!this.view) return;
@@ -282,12 +261,27 @@ export class Stage {
   async warm() {
     this.camera.updateMatrixWorld();
     this.view?.flora.update(this.camera, true);
-    // programs differ by output colour space, so compile against the buffer we really draw into
-    const prev = this.renderer.getRenderTarget();
-    this.renderer.setRenderTarget(this.post.composer.inputBuffer);
-    const done = this.renderer.compileAsync(this.scene, this.camera);
-    this.renderer.setRenderTarget(prev);
-    await done.catch(() => undefined);
+    await Promise.all([this.effects, compileScene(this.renderer, this.scene, this.camera, this.post.composer.inputBuffer)]);
+  }
+  /** Draw one hidden frame of stand-ins. A shader's first use is slow, and there is time for it while the land is on its way. */
+  private rehearse() {
+    if (this.view) return;
+    const g = standIns(this.quality.msaa > 0);
+    g.traverse((o) => (o.frustumCulled = false));
+    this.scene.add(g);
+    this.post.render(0);
+    this.scene.remove(g);
+  }
+
+  /** Compile the shaders of a whole scene that does not exist yet, for daylight or for floodlit nights. */
+  async warmStandIns(night = false) {
+    const g = standIns(this.quality.msaa > 0);
+    // floodlights change every shader
+    if (night) g.add(...Array.from({ length: LAMPS }, () => new THREE.SpotLight()));
+    this.scene.add(g);
+    const done = compileScene(this.renderer, this.scene, this.camera, this.post.composer.inputBuffer);
+    this.scene.remove(g);
+    await done;
   }
 
   render(dt: number, focus: THREE.Vector3) {

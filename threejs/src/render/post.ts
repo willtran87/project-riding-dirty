@@ -1,3 +1,4 @@
+import { precompile, SCREEN } from './precompile';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, RenderPass, SMAAEffect, SMAAPreset } from 'postprocessing';
 import { N8AOPostPass } from 'n8ao';
 import * as THREE from 'three';
@@ -92,6 +93,26 @@ export class Post {
     this.bloom = new BloomEffect({ intensity: 0.5, luminanceThreshold: 1.15, luminanceSmoothing: 0.5, mipmapBlur: true, radius: 0.72 });
     this.composer.addPass(new EffectPass(camera, this.speed, this.bloom, this.grade));
     if (!q.msaa) this.composer.addPass(new EffectPass(camera, new SMAAEffect({ preset: q.scale < 1 ? SMAAPreset.LOW : SMAAPreset.HIGH })));
+  }
+  /** Compile every pass ahead of the first frame. */
+  precompile() {
+    const found = new Set<THREE.Material>(), seen = new Set<unknown>([this.renderer]), last: THREE.Material[] = [];
+    const look = (o: unknown) => {
+      if (!o || typeof o !== 'object' || seen.has(o)) return;
+      seen.add(o);
+      const x = o as Record<string, unknown>;
+      if (x.isMaterial) return void found.add(o as THREE.Material);
+      if (x.isMesh) return look(x.material);
+      if (x.isObject3D || x.isTexture || x.isRenderTarget || x.isWebGLRenderer || ArrayBuffer.isView(o)) return;
+      for (const v of o instanceof Map ? o.values() : Object.values(o)) look(v);
+    };
+    for (const p of this.composer.passes) {
+      if (p === this.renderPass) continue;
+      look(p);
+      // the pass that reaches the screen needs a different program from the ones that fill buffers
+      if (p.renderToScreen && found.delete(p.fullscreenMaterial)) last.push(p.fullscreenMaterial);
+    }
+    return Promise.all([precompile(this.renderer, found, this.composer.inputBuffer, SCREEN), precompile(this.renderer, last, null, SCREEN)]);
   }
   setScene(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.renderPass.mainScene = scene;

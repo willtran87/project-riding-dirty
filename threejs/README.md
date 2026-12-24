@@ -68,6 +68,13 @@ Handy while tuning (`npm run dev` must be running for the first two):
 - `node tools/gpucost.mjs PINE_RIDGE HIGH 1920x1080` shows what each part of a frame costs.
 - `tools/raceall.ts` runs every event headless. `tools/keysim.ts` rides like a person on a keyboard, for checking difficulty. Bundle either with `npx esbuild tools/keysim.ts --bundle --platform=node --format=esm --outfile=.shots/keysim.mjs`, then run it with `node`.
 
+- `node tools/loadtime.mjs` times a first visit, a second visit and a race on each track. Add `--profile` to see what the page was busy with.
+- Add `?shaders` to the address while editing shaders, or mistakes in them are not reported.
+
+## Loading
+
+Everything slow happens at the same time: up to four workers build the land and ground (`src/world/loader.ts`), models download, and shaders compile using stand-ins for a scene that does not exist yet (`src/render/standins.ts`). A new kind of material should get a stand-in too; without one it still works, but its shader compiles when it is first drawn. While the menu is up, the next event's ground, the night shaders and the other tracks are made ready.
+
 Progress is kept in the browser's local storage. Saves from the Godot version are not read.
 
 ## Libraries

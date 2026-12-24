@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { precompile } from './precompile';
 
 /**
  * Tileable ground detail, baked on the GPU once at start-up.
@@ -71,27 +72,26 @@ export interface GroundTex {
   dispose(): void;
 }
 
-export function bakeGround(renderer: THREE.WebGLRenderer, size = 1024): GroundTex {
-  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), scene = new THREE.Scene();
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+/** Paints the tiling dirt maps on the graphics card. */
+export async function bakeGround(renderer: THREE.WebGLRenderer, size = 1024): Promise<GroundTex> {
+  const mat = (frag: string, mode = 0, src: THREE.Texture | null = null) =>
+    new THREE.ShaderMaterial({ vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: frag, uniforms: { uMode: { value: mode }, uSrc: { value: src }, uSize: { value: size } }, toneMapped: false, depthTest: false });
+  const target = (type: THREE.TextureDataType) => new THREE.WebGLRenderTarget(size, size, {
+    wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
+    anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()), depthBuffer: false, type,
+  });
+  const rts = [target(THREE.FloatType), target(THREE.HalfFloatType), target(THREE.HalfFloatType)], height = rts[0].texture;
+  const mats = [mat(H_FRAG), mat(N_FRAG, 0, height), mat(N_FRAG, 1, height)];
+  await precompile(renderer, mats, rts[0]);
+  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), scene = new THREE.Scene(), quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)), prev = renderer.getRenderTarget();
   scene.add(quad);
-  const rts: THREE.WebGLRenderTarget[] = [];
-  const bake = (frag: string, mode: number, src: THREE.Texture | null = null) => {
-    const rt = new THREE.WebGLRenderTarget(size, size, {
-      wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
-      anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()), depthBuffer: false, type: src ? THREE.HalfFloatType : THREE.FloatType,
-    });
-    const m = new THREE.ShaderMaterial({ vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: frag, uniforms: { uMode: { value: mode }, uSrc: { value: src }, uSize: { value: size } }, toneMapped: false, depthTest: false });
+  mats.forEach((m, i) => {
     quad.material = m;
-    renderer.setRenderTarget(rt);
+    renderer.setRenderTarget(rts[i]);
     renderer.render(scene, cam);
     m.dispose();
-    rts.push(rt);
-    return rt.texture;
-  };
-  const prev = renderer.getRenderTarget();
-  const height = bake(H_FRAG, 0), out = { height, nrmA: bake(N_FRAG, 0, height), nrmB: bake(N_FRAG, 1, height) };
+  });
   renderer.setRenderTarget(prev);
   quad.geometry.dispose();
-  return { ...out, dispose: () => rts.forEach((r) => r.dispose()) };
+  return { height, nrmA: rts[1].texture, nrmB: rts[2].texture, dispose: () => rts.forEach((r) => r.dispose()) };
 }
