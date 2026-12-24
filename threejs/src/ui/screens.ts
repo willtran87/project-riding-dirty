@@ -463,7 +463,7 @@ export class Screens {
         s.binds = structuredClone(DEFAULT_BINDS);
         save();
         this.settings(back, 'keys');
-      }, { cls: 'chip' }), h('p.note', 'Gamepad: right trigger throttle, left trigger brake, left stick steers and leans, A preloads, X uses Flow, B technique, right stick tricks, Y spins.'));
+      }, { cls: 'chip' }), h('p.note', 'Gamepad: right trigger throttle, left trigger brake, left stick steers and leans, A preloads, X uses Flow, B technique, Y kicks, and in the air the right stick does tricks and Y spins.'));
     }
     const names = [['game', 'Riding'], ['video', 'Picture'], ['sound', 'Sound'], ['keys', 'Controls']] as const;
     const tabs = names.map(([id, l]) => ({ el: this.btn(l, () => this.settings(back, id), { cls: id === tab ? 'tab.sel' : 'tab', first: id === tab }), go: () => this.settings(back, id) }));
@@ -490,7 +490,7 @@ export class Screens {
         this.btn('Settings', () => this.settings(() => this.pause())),
         this.btn(app.inTour ? 'Leave round' : 'Quit to paddock', () => void app.toMenu(), { back: true }),
       ),
-      app.input.device === 'touch' ? null : h('dl.keys', ...([['gas', 'Throttle'], ['brake', 'Brake'], ['preload', 'Preload'], ['flow', 'Flow'], ['tech', 'Technique'], ['reset', 'Reset to track'], ['camera', 'Camera']] as const).flatMap(([a, l]) => [h('dt', h('kbd', k(a))), h('dd', l)])),
+      app.input.device === 'touch' ? null : h('dl.keys', ...([['gas', 'Throttle'], ['brake', 'Brake'], ['preload', 'Preload'], ['flow', 'Flow'], ['tech', 'Technique'], ['kick', 'Kick'], ['reset', 'Reset to track'], ['camera', 'Camera']] as const).flatMap(([a, l]) => [h('dt', h('kbd', k(a))), h('dd', l)])),
     ));
   }
 
@@ -501,6 +501,7 @@ export class Screens {
     const sub = o.failed ? (L ? 'Not this time. Have another go.' : 'Did not finish') : ev.medalBy === 'place' ? `of ${o.of}${o.result !== null ? ` in ${formatTime(o.result)}` : ''}` : ev.medalBy === 'lap' ? 'Best lap' : ev.medalBy === 'score' ? 'Points' : 'Time';
     const [g, s, b] = ev.medals, target = [b, s, g][o.medal], fmt = (v: number) => (ev.medalBy === 'place' ? (v === 1 ? 'a win' : `top ${v}`) : ev.medalBy === 'score' ? v.toLocaleString('en') : formatTime(v, 1));
     const stats: [string, string][] = [['Top speed', app.profile.settings.units === 'KMH' ? `${Math.round(o.topSpeed * 3.6)} km/h` : `${Math.round(o.topSpeed * 2.237)} mph`], ['Perfect landings', String(o.perfects)], ['Crashes', String(o.crashes)]];
+    if (o.knockoffs) stats.push(['Kicked off', String(o.knockoffs)]);
     if (o.bestLap && ev.laps > 1) stats.unshift(['Best lap', formatTime(o.bestLap)]);
     const nextLesson = L ? LESSON_EVENTS[LESSON_EVENTS.findIndex((e) => e.id === ev.id) + 1] : undefined;
     const acts: HTMLElement[] = [];

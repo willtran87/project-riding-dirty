@@ -113,6 +113,8 @@ export class BikeView {
   private bob = 0; private bobV = 0; private sway = 0; private surge = 0; private pvy = 0; private pvt = 0; private squash = 0;
   private time = Math.random() * 10;
   private rag: Ragdoll | null = null;
+  /** How far a boot is stretched out sideways, + right. */
+  private boot = 0;
   mood: Mood = 'ride';
   dirt = 0.1;
 
@@ -308,6 +310,36 @@ export class BikeView {
           break;
       }
     }
+    // thrown about by a kick, and swaying while badly shaken
+    const fl = p[P.FLINCH], sway = sat((p[P.SHAKEN] - 0.3) / 0.5), hit = Math.abs(fl);
+    if (hit > 0 || sway > 0) {
+      const w = Math.sin(this.time * 6.5);
+      T.hx += fl * 0.15 + w * 0.06 * sway;
+      T.roll += fl * 0.55 + Math.sin(this.time * 6.5 + 0.7) * 0.17 * sway;
+      T.yaw += fl * 0.25;
+      T.pitch += 0.16 * hit + 0.1 * sway;
+      T.look += fl * 0.5;
+      // the near boot comes off its peg, and a hand off the bar once it is nearly over
+      (fl > 0 ? T.fl : T.fr).set(-Math.sign(fl) * 0.24, 0.02, 0.16).multiplyScalar(hit);
+      if (hit > 0.35 && sway > 0.4) {
+        if (fl > 0) T.gl = 0;
+        else T.gr = 0;
+        (fl > 0 ? T.hl : T.hr).set(-Math.sign(fl) * 0.62, 1.6, -0.2);
+      }
+    }
+    // a kick: knee up, boot straight out to the side, back on the peg
+    const kp = Math.abs(p[P.KICK]), ks = Math.sign(p[P.KICK]);
+    this.boot = 0;
+    if (kp > 0) {
+      const lift = smooth(0, 0.2, kp) * (1 - smooth(0.74, 1, kp)), out = smooth(0.14, 0.33, kp) * (1 - smooth(0.56, 0.84, kp));
+      (ks > 0 ? T.fr : T.fl).set(ks * lerp(0.1, 0.78, out), lerp(0.34, 0.42, out), lerp(-0.12, -0.16, out)).multiplyScalar(lift);
+      T.hx += ks * 0.1 * out;
+      T.hy = lerp(T.hy, 1.12, lift);
+      T.roll -= ks * (0.18 * lift + 0.3 * out);
+      T.yaw -= ks * 0.22 * out;
+      T.look -= ks * 0.55 * lift;
+      this.boot = ks * out;
+    }
     if (this.mood !== 'ride' && Math.abs(v) < 6) {
       // on the gate: seated, one boot down
       T.hy = 1.03;
@@ -328,7 +360,7 @@ export class BikeView {
       T.pitch = 0.3;
       T.hy = 1.16;
     }
-    const k = 1 - Math.exp(-dt * (air ? 13 : 11));
+    const k = 1 - Math.exp(-dt * (kp > 0 ? 34 : hit > 0.3 ? 20 : air ? 13 : 11));
     for (const f of ['hx', 'hy', 'hz', 'pitch', 'roll', 'yaw', 'gr', 'gl', 'elbow', 'look'] as const) C[f] += (T[f] - C[f]) * k;
     for (const f of ['fr', 'fl', 'hr', 'hl'] as const) C[f].lerp(T[f], k);
     this.solve(p);
@@ -379,7 +411,8 @@ export class BikeView {
       const lr = LEG[i].root.clone().sub(REST.hips).applyQuaternion(qH).add(hips);
       const back = off.z > 0.5;
       this.limb(LEG[i], lr, ankle, V((0.3 + 0.35 * kick) * s, 0.25, back ? -0.4 : -1), i ? 'thighL' : 'thighR', i ? 'shinL' : 'shinR');
-      const fq = new THREE.Quaternion().setFromEuler(e1.set(back ? -1.25 * kick : 0.06 + 0.22 * kick, -0.14 * s - 0.2 * s * kick, 0, 'YXZ'));
+      const sole = Math.max(0, this.boot * s);
+      const fq = new THREE.Quaternion().setFromEuler(e1.set(back ? -1.25 * kick : 0.06 + 0.22 * kick, -0.14 * s - 0.2 * s * kick, 1.2 * sole * s, 'YXZ'));
       this.setBone(i ? 'footL' : 'footR', this.end, fq);
     }
   }
@@ -447,6 +480,10 @@ class Ragdoll {
     const fwd = V(-Math.sin(pose[P.YAW]), 0, -Math.cos(pose[P.YAW]));
     const vel = V().copy(fwd).multiplyScalar(Math.max(4, pose[P.VT]) * 0.86);
     vel.y = Math.max(pose[P.VY], 0) + 3.4;
+    // go the way they were shoved
+    const side = clamp(pose[P.VL], -6, 6) * 0.75;
+    vel.x += Math.cos(pose[P.YAW]) * side;
+    vel.z -= Math.sin(pose[P.YAW]) * side;
     const r = () => (Math.random() - 0.5) * 3.2;
     Ragdoll.SRC.forEach((n, i) => {
       const w = v.boneWorld(n, V());

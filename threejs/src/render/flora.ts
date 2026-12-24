@@ -6,23 +6,30 @@ import { FINE, FN } from '../world/terrain';
 import type { Assets } from './assets';
 import { GLOBALS } from './chunks';
 import type { GroundTex } from './groundtex';
+import { ROCK_LAYER, SURFACE_GLSL } from './surface';
 
 const GRASS_CELL = 12;
 
 /** Leaf cards: alpha-to-coverage, wind, light through the canopy. */
 export function foliageMaterial(map: THREE.Texture, sway: number, a2c: boolean, tint: number) {
   const m = new THREE.MeshStandardMaterial({ map, alphaTest: a2c ? 0.22 : 0.42, alphaToCoverage: a2c, side: THREE.DoubleSide, roughness: 0.82, metalness: 0, vertexColors: true, color: tint });
+  const small = sway > 0.1;
   m.customProgramCacheKey = () => `foliage/${sway}/${a2c}`;
   m.onBeforeCompile = (s) => {
     s.uniforms.uTime = GLOBALS.uTime;
     s.uniforms.uWind = GLOBALS.uWind;
     s.uniforms.uWet = GLOBALS.uWet;
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime, uWind;').replace('#include <begin_vertex>', wind(sway));
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime, uWind; varying vec3 vPlant;').replace('#include <begin_vertex>', wind(sway) + PLANT);
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uWet;')
+      .replace('#include <common>', '#include <common>\nuniform float uWet; varying vec3 vPlant;')
+      // leaves get thinner than a pixel far away: raise their cover so trees do not go bald
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        { vec2 d = fwidth(vMapUv) * vec2(textureSize(map, 0)); diffuseColor.a *= 1. + ${small ? '.16' : '.32'} * max(0., log2(max(d.x, d.y))); diffuseColor.rgb *= vPlant; }`)
       // both faces share the authored outward normal
       .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal; float faceDirection = 1.;')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness, .45, uWet);')
+      // the authored normals point up, so a glancing view would mirror the sky and turn far plants pale
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColorBlended *= .4; material.specularF90 = mix(.2, .6, uWet);')
       .replace('#include <alphatest_fragment>', a2c ? '{ float w = max(fwidth(diffuseColor.a), 1e-4); diffuseColor.a = clamp((diffuseColor.a - .42) / w + .5, 0., 1.); if (diffuseColor.a < .02) discard; }' : '#include <alphatest_fragment>')
       .replace('#include <lights_fragment_end>', /* glsl */ `#include <lights_fragment_end>
         #if NUM_SUN_LIGHTS > 0
@@ -45,57 +52,131 @@ const wind = (k: number) => /* glsl */ `
   }
   #endif`;
 
-/** Baked vertex colour + per-vertex roughness/metal, used by props, trunks and rocks. */
-export function solidMaterial(opts: { rock?: GroundTex; rockScale?: number; sway?: number; map?: THREE.Texture; lamp?: THREE.IUniform; crowd?: boolean } = {}) {
+/** No two plants are quite the same colour. */
+const PLANT = /* glsl */ `
+  vPlant = vec3(1.);
+  #ifdef USE_INSTANCING
+  { vec2 h = fract(sin(vec2(dot(instanceMatrix[3].xz, vec2(12.98, 78.23)), dot(instanceMatrix[3].xz, vec2(39.34, 11.13)))) * 43758.5);
+    vPlant = mix(vec3(.8, .86, .84), vec3(1.2, 1.12, .96), h.x) * (.88 + .24 * h.y); }
+  #endif`;
+
+export interface SolidOptions {
+  /** Distant cliffs, painted with the ground's rock. */
+  rock?: GroundTex;
+  rockScale?: number;
+  /** Boulders: broken stone projected from three sides. The colour is what gathers on top, `beds` how clearly layers show. */
+  boulder?: { top: number; cover: number; beds: number };
+  sway?: number;
+  map?: THREE.Texture;
+  lamp?: THREE.IUniform;
+  crowd?: boolean;
+}
+
+/**
+ * Props, trunks and rocks. Vertices carry a baked colour, roughness and metal (aAux) and the surface texture to use with
+ * its share of open sky (aSurf), so one material draws wood, steel, cloth and concrete together.
+ */
+export function solidMaterial(opts: SolidOptions = {}) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, map: opts.map ?? null });
+  const kind = opts.rock ? 'rock' : opts.boulder ? 'boulder' : 'part';
   // three keys programs on the hook's source text, which is the same for every variant
-  m.customProgramCacheKey = () => `solid/${!!opts.rock}/${opts.sway ?? 0}/${!!opts.crowd}`;
+  m.customProgramCacheKey = () => `solid/${kind}/${opts.sway ?? 0}/${!!opts.crowd}`;
   m.onBeforeCompile = (s) => {
     s.uniforms.uTime = GLOBALS.uTime;
     s.uniforms.uWind = GLOBALS.uWind;
     s.uniforms.uWet = GLOBALS.uWet;
+    s.uniforms.uSurf = GLOBALS.uSurf;
+    s.uniforms.uDust = GLOBALS.uDust;
     s.uniforms.uLamp = opts.lamp ?? { value: 0 };
     if (opts.rock) {
       s.uniforms.uH = { value: opts.rock.height };
       s.uniforms.uNB = { value: opts.rock.nrmB };
       s.uniforms.uRS = { value: opts.rockScale ?? 0.42 };
     }
+    if (opts.boulder) {
+      s.uniforms.uTop = { value: new THREE.Color(opts.boulder.top) };
+      s.uniforms.uCover = { value: new THREE.Vector2(opts.boulder.cover, opts.boulder.beds) };
+    }
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec2 aAux; varying vec2 vAux; varying vec3 vWP; varying vec3 vWN2; uniform float uTime, uWind;')
+      .replace('#include <common>', `#include <common>
+        attribute vec2 aAux, aSurf; varying vec2 vAux, vSfUv; varying vec4 vSf; varying vec3 vWP, vWN2; uniform float uTime, uWind;\n` + PEOPLE)
       .replace('#include <begin_vertex>', opts.crowd ? CROWD : opts.sway ? wind(opts.sway) : '#include <begin_vertex>')
       .replace('#include <color_vertex>', `
         #ifdef USE_COLOR
           vColor.rgb = color;
         #endif
+        #ifdef USE_INSTANCING
+          float seed = fract(sin(dot(instanceMatrix[3].xz, vec2(12.98, 78.23))) * 43758.5);
+        #else
+          float seed = .5;
+        #endif
+        float who = floor(max(aAux.x, 0.) * .5 + .001);
         #ifdef USE_INSTANCING_COLOR
-          ${opts.rock ? 'vColor.rgb *= instanceColor.rgb;' : 'if (aAux.x > 1.5) vColor.rgb *= instanceColor.rgb;'}
-        #endif`)
+          if (who == 1.) vColor.rgb *= instanceColor.rgb;
+        #endif
+        if (who > 1.) vColor.rgb *= person(who, seed);`)
       .replace('#include <fog_vertex>', `#include <fog_vertex>
-        vAux = aAux;
+        vAux = vec2(aAux.x - who * 2., aAux.y); vSfUv = uv; vSf = vec4(aSurf, position.y, seed);
         #ifdef USE_INSTANCING
           vWP = (modelMatrix * instanceMatrix * vec4(transformed, 1.)).xyz; vWN2 = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
         #else
           vWP = (modelMatrix * vec4(transformed, 1.)).xyz; vWN2 = normalize(mat3(modelMatrix) * normal);
         #endif`);
+    const paint = { rock: CLIFF, boulder: BOULDER, part: opts.crowd ? PART.replace('0., .6)', '0., .2)') : PART }[kind];
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vAux; varying vec3 vWP; varying vec3 vWN2; uniform float uWet, uLamp, uTime; uniform sampler2D uH, uNB; uniform float uRS;\n' + VNOISE)
-      .replace('#include <normal_fragment_maps>', opts.rock ? 'normal = normalize(normal + (viewMatrix * vec4(rkN, 0.)).xyz * 1.1);' : '#include <normal_fragment_maps>')
+      .replace('#include <common>', `#include <common>
+        varying vec2 vAux, vSfUv; varying vec4 vSf; varying vec3 vWP, vWN2; uniform float uWet, uLamp, uTime, uRS; uniform vec3 uDust, uTop; uniform vec2 uCover; uniform sampler2D uH, uNB;
+        precision highp sampler2DArray;\n` + VNOISE + SURFACE_GLSL)
+      .replace('#include <normal_fragment_maps>', kind === 'part' ? 'normal = relief(normal, -vViewPosition, vSfUv, sfG * 5.5);' : 'normal = normalize(normal + (viewMatrix * vec4(rkN, 0.)).xyz);')
       .replace('#include <color_fragment>', `#include <color_fragment>
-        ${opts.rock ? `vec3 rkN = vec3(0.);
-        { vec3 w = pow(abs(vWN2), vec3(4.)); w /= w.x + w.y + w.z; vec3 q = vWP * uRS;
-          vec4 h = texture2D(uH, q.zy) * w.x + texture2D(uH, q.xz) * w.y + texture2D(uH, q.xy) * w.z, m = texture2D(uH, q.zy * .19 + .4) * w.x + texture2D(uH, q.xz * .19 + .4) * w.y + texture2D(uH, q.xy * .19 + .4) * w.z;
-          vec4 nx = texture2D(uNB, q.zy) * 2. - 1., ny = texture2D(uNB, q.xz) * 2. - 1., nz = texture2D(uNB, q.xy) * 2. - 1.;
-          rkN = vec3(0., nx.y, nx.x) * w.x + vec3(ny.x, 0., ny.y) * w.y + vec3(nz.x, nz.y, 0.) * w.z;
-          float band = texture2D(uH, vec2(vWP.y * uRS * .33 + m.r * .22, .37)).r;
-          diffuseColor.rgb *= mix(.5, 1.35, smoothstep(.15, .75, h.b * .7 + m.g * .4)) * mix(.74, 1.22, smoothstep(.3, .65, band));
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(.62, .72, .46), smoothstep(.6, .9, vWN2.y) * smoothstep(.42, .6, m.a) * .5);        }` : `diffuseColor.rgb *= .9 + .2 * vn3(vWP * 2.3); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.24, .16, .1) * (.5 + .5 * vColor.g), .16 * smoothstep(.35, .75, vn3(vWP * .9)) * (1. - uWet));`}
+        float dusty = 0., bare = 1., grit = 0.;
+        ${paint}
         diffuseColor.rgb *= mix(1., .7, uWet);`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(vAux.x > 1.5 ? vAux.x - 2. : abs(vAux.x), .05, 1.); roughnessFactor = mix(roughnessFactor, roughnessFactor * .45, uWet * max(vWN2.y, .3));')
-      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vAux.y;')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(mix(max(vAux.x, 0.) + grit, .95, max(dusty, 1. - bare)), .05, 1.); roughnessFactor = mix(roughnessFactor, roughnessFactor * .45, uWet * max(vWN2.y, .3));')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vAux.y * bare * (1. - dusty);')
       .replace('#include <emissivemap_fragment>', 'if (vAux.x < -.5) { totalEmissiveRadiance += vec3(1., .93, .78) * uLamp; }');
   };
   return m;
 }
+const CLIFF = /* glsl */ `vec3 rkN = vec3(0.);
+  { vec3 w = pow(abs(vWN2), vec3(4.)); w /= w.x + w.y + w.z; vec3 q = vWP * uRS;
+    vec4 h = texture2D(uH, q.zy) * w.x + texture2D(uH, q.xz) * w.y + texture2D(uH, q.xy) * w.z, m = texture2D(uH, q.zy * .19 + .4) * w.x + texture2D(uH, q.xz * .19 + .4) * w.y + texture2D(uH, q.xy * .19 + .4) * w.z;
+    vec4 nx = texture2D(uNB, q.zy) * 2. - 1., ny = texture2D(uNB, q.xz) * 2. - 1., nz = texture2D(uNB, q.xy) * 2. - 1.;
+    rkN = (vec3(0., nx.y, nx.x) * w.x + vec3(ny.x, 0., ny.y) * w.y + vec3(nz.x, nz.y, 0.) * w.z) * 1.1;
+    float band = texture2D(uH, vec2(vWP.y * uRS * .33 + m.r * .22, .37)).r;
+    diffuseColor.rgb *= mix(.5, 1.35, smoothstep(.15, .75, h.b * .7 + m.g * .4)) * mix(.74, 1.22, smoothstep(.3, .65, band));
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(.62, .72, .46), smoothstep(.6, .9, vWN2.y) * smoothstep(.42, .6, m.a) * .5); }`;
+const BOULDER = /* glsl */ `vec3 rkN = vec3(0.);
+  { vec3 w = pow(abs(vWN2), vec3(6.)); w /= w.x + w.y + w.z; vec3 q = vWP * .58 + vSf.w * 7.; vec2 a, b, c;
+    vec4 t = surfaceAt(q.zy, ${ROCK_LAYER}., a) * w.x + surfaceAt(q.xz, ${ROCK_LAYER}., b) * w.y + surfaceAt(q.xy, ${ROCK_LAYER}., c) * w.z;
+    rkN = -(vec3(0., a.y, a.x) * w.x + vec3(b.x, 0., b.y) * w.y + vec3(c.x, c.y, 0.) * w.z) * 5.5;
+    float big = vn3(vWP * .7), bed = vn3(vec3(vWP.x * .25, vWP.y * 4.2 + big * 1.4, vWP.z * .25));
+    diffuseColor.rgb *= t.rgb * (.82 + .3 * vSf.w) * (.8 + .4 * big) * mix(1., .62 + .76 * smoothstep(.25, .75, bed), uCover.y);
+    grit = .1 - t.a * .2;
+    // dirt or moss lies on flat tops and against the ground
+    float up = smoothstep(.35, 1.05, vWN2.y * .75 + (t.a - .5) * .7 + (big - .5) * .9 + (vn3(vWP * 5.) - .5) * .5) * uCover.x, foot = smoothstep(.3, -.1, vSf.z + (t.a - .5) * .2) * .6;
+    diffuseColor.rgb = mix(mix(diffuseColor.rgb, uTop * (.55 + .7 * t.a) * vSf.y, up), uDust * .5 * vSf.y, foot); dusty = max(up, foot); }`;
+const PART = /* glsl */ `vec2 sfG;
+  { vec4 t = surfaceAt(vSfUv, floor(vSf.x + .5), sfG); float big = vn3(vWP * 1.3 + vSf.w * 9.), fine = vn3(vWP * 9.);
+    #ifdef USE_MAP
+      t = vec4(1., 1., 1., .5); sfG = vec2(0.);
+    #endif
+    diffuseColor.rgb *= t.rgb; grit = (.5 - t.a) * .22; bare = smoothstep(.3, .62, dot(t.rgb, vec3(.333)));
+    // dust: thrown up from the ground, lying on ledges, packed into corners
+    float low = smoothstep(1.1, 0., vSf.z + (big - .5) * .9), ledge = smoothstep(.7, 1., vWN2.y) * .4, nook = smoothstep(.8, .3, vSf.y);
+    dusty = clamp((low * .42 + ledge * .8 + nook * .12) * smoothstep(.2, .75, big * .7 + fine * .45), 0., .6) * (1. - uWet * .8) * step(-.5, vAux.x);
+    // glass and chrome stay clean
+    float slick = smoothstep(.22, .08, abs(vAux.x)); dusty *= 1. - .8 * slick; sfG *= 1. - slick; grit *= 1. - slick;
+    diffuseColor.rgb = mix(diffuseColor.rgb, uDust * (.5 + .5 * vSf.y), dusty); }`;
+/** Skin, trousers and hair of the crowd, picked per spectator. Shirts come with the instance. */
+const PEOPLE = /* glsl */ `
+vec3 pick6(float f, vec3 a, vec3 b, vec3 c, vec3 d, vec3 e, vec3 g) { f *= 6.; return f < 1. ? a : f < 2. ? b : f < 3. ? c : f < 4. ? d : f < 5. ? e : g; }
+vec3 person(float who, float seed) {
+  float f = fract(seed * (who * 37.7 + 5.3));
+  if (who == 2.) return pick6(f, vec3(.61, .36, .24), vec3(.52, .28, .17), vec3(.35, .17, .09), vec3(.68, .43, .31), vec3(.2, .09, .05), vec3(.45, .23, .13));
+  if (who == 3.) return pick6(f, vec3(.05, .09, .17), vec3(.3, .23, .14), vec3(.03, .035, .045), vec3(.11, .17, .26), vec3(.13, .14, .1), vec3(.21, .2, .19));
+  return pick6(f, vec3(.035, .022, .015), vec3(.11, .06, .03), vec3(.32, .2, .09), vec3(.02, .018, .018), vec3(.3, .27, .25), vec3(.18, .07, .03));
+}`;
 const CROWD = /* glsl */ `
   vec3 transformed = vec3(position);
   #ifdef USE_INSTANCING
@@ -104,7 +185,8 @@ const CROWD = /* glsl */ `
     float hype = smoothstep(.35, 1., sin(uTime * .37 + org.x * .05 + org.z * .04) * .5 + .5);
     float hop = abs(sin(uTime * (3.4 + ph * 1.7) + ph * 20.)) * hype * step(.35, ph);
     transformed.y += hop * .2;
-    float arm = smoothstep(1.25, 1.7, position.y);
+    // raised hands wave, heads stay put
+    float arm = smoothstep(1.2, 1.75, position.y) * smoothstep(.17, .3, max(abs(position.x), abs(position.z)));
     transformed.x += arm * sin(uTime * (4. + ph * 3.) + ph * 9.) * .09 * (.3 + hype);
     transformed.z += sin(uTime * .8 + ph * 30.) * .02 * position.y;
   }
@@ -181,7 +263,7 @@ export class Flora {
   range = 420;
   detail = 1;
 
-  constructor(assets: Assets, private readonly scenery: Scenery, tex: GroundTex, q: { a2c: boolean; range: number; grass: number; shadowFar: number }) {
+  constructor(assets: Assets, private readonly scenery: Scenery, q: { a2c: boolean; range: number; grass: number; shadowFar: number }) {
     const id = scenery.course.def.id;
     this.range = q.range;
     this.shadowFar = q.shadowFar;
@@ -190,9 +272,10 @@ export class Flora {
     const tint: Record<TrackId, number> = { QUARRY: 0xd0cdb8, PINE: 0xf2e9c4, MESA: 0xe2dcc0 };
     const leaf = foliageMaterial(assets.foliage, 0.011, q.a2c, tint[id]);
     const small = foliageMaterial(assets.foliage, 0.16, q.a2c, id === 'PINE' ? 0x9aa070 : 0xe9dfb6);
-    const bark = solidMaterial({ sway: 0.011 }), rock = solidMaterial({ rock: tex });
-    const rockTint: Record<TrackId, number> = { QUARRY: 0xa89a86, PINE: 0x8f948c, MESA: 0xb8714c };
-    rock.color.set(rockTint[id]).multiplyScalar(2.3);
+    const bark = solidMaterial({ sway: 0.011 });
+    const stone: Record<TrackId, [number, number, number, number]> = { QUARRY: [0xa89a86, 0x9a7a55, 0.6, 0.35], PINE: [0x8f948c, 0x3f4d22, 0.85, 0], MESA: [0xa4705a, 0xa06a4c, 0.4, 0.8] };
+    const [rockTint, top, cover, beds] = stone[id], rock = solidMaterial({ boulder: { top, cover, beds } });
+    rock.color.set(rockTint).multiplyScalar(2.6);
     this.mats.push(leaf, small, bark, rock);
     const count = new Map<string, number>();
     for (const [key, list] of scenery.plants) {
@@ -211,7 +294,7 @@ export class Flora {
     const parts = (n: string, small_ = false) => {
       const g = assets.nature[n], out: { geo: THREE.BufferGeometry; mat: THREE.Material }[] = [];
       if (g.leaf) out.push({ geo: g.leaf, mat: small_ ? small : leaf });
-      if (g.solid) out.push({ geo: g.solid, mat: n.startsWith('rock') ? rock : bark });
+      if (g.solid) out.push({ geo: g.solid, mat: n.startsWith('rock') || n === 'pebbles' ? rock : bark });
       return out;
     };
     for (const [k, n] of count) {
@@ -220,7 +303,7 @@ export class Flora {
       this.near.set(k, new Batch(parts(k, isSmall), low ? Math.min(n, 420) : n, true, this.group));
       if (low) this.far.set(k, new Batch(parts(k + '_lod'), n, true, this.group));
     }
-    for (const k of id === 'PINE' ? ['grass', 'fern2'] : ['drygrass', 'sage2']) this.grass.set(k, new Batch(parts(k.replace('2', ''), true), 16000, false, this.group));
+    for (const k of id === 'PINE' ? ['grass', 'fern2', 'pebbles'] : ['drygrass', 'sage2', 'pebbles', 'deadbush']) this.grass.set(k, new Batch(parts(k.replace('2', ''), true), 16000, false, this.group));
   }
 
   /** Ground tufts are generated in small cells the first time the camera gets near. */
@@ -251,10 +334,10 @@ export class Flora {
       inst.y = T.height(x, z) - 0.02;
       inst.yaw = yaw;
       inst.tilt = (n.x + n.z) * 0.4;
-      const second = pick > 0.93;
-      inst.s = second ? sz * 0.62 : sz * (id === 'PINE' ? 0.82 : 0.95) * (0.8 + dens * 0.6);
+      const kind = pick > 0.93 ? 1 : pick < (id === 'PINE' ? 0.03 : 0.12) ? 2 : lists[3] && pick < 0.19 ? 3 : 0;
+      inst.s = kind === 1 ? sz * 0.62 : kind === 2 ? sz * 0.8 : sz * (id === 'PINE' ? 0.82 : 0.95) * (0.8 + dens * 0.6);
       instMatrix(inst, M);
-      const l = lists[second ? 1 : 0];
+      const l = lists[kind];
       for (let e = 0; e < 16; e++) l.push(M.elements[e]);
     }
     names.forEach((k, e) => c!.set(k, new Float32Array(lists[e])));

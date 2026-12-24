@@ -21,7 +21,7 @@ describe('riding', () => {
     expect(greedy.r.crashes).toBeGreaterThan(0);
   });
   it('rewards a launch in the green', () => {
-    const go = (hold: number) => { const r = makeRace('MESA_HEAT', { seed: 3 }); for (let i = 0; i < 120 * 12; i++) { r.step({ throttle: r.state === 'GATE' ? (r.revs > hold ? 0 : 1) : 1, brake: 0, steer: 0, lean: 0, preload: false, flow: false, tech: false, trick: null, shift: 0 }); if (r.time > 1.6) break; } return r.player.bike.vT; };
+    const go = (hold: number) => { const r = makeRace('MESA_HEAT', { seed: 3 }); for (let i = 0; i < 120 * 12; i++) { r.step({ throttle: r.state === 'GATE' ? (r.revs > hold ? 0 : 1) : 1, brake: 0, steer: 0, lean: 0, preload: false, flow: false, tech: false, kick: false, trick: null, shift: 0 }); if (r.time > 1.6) break; } return r.player.bike.vT; };
     expect(go(0.73)).toBeGreaterThan(go(0.05) + 0.8);
     expect(go(0.73)).toBeGreaterThan(go(2) + 0.8);
   });
