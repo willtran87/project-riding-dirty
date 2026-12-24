@@ -6,11 +6,9 @@ import type { App } from '../game/app';
 import { buy, lockReason, medalCount, nextEvent, recordFor, startTour, TOUR_REP, TOUR_ROUNDS } from '../game/career';
 import { ACTIONS, DEFAULT_BINDS, keyName, type Nav } from '../game/input';
 import { readSave, type Backup, type Settings } from '../game/save';
-import type { WeatherId } from '../render/sky';
 import { angryIn } from '../sim/race';
-import { clear, courseOf, h, money, profileStrip, ridersOff, trackMap } from './dom';
+import { clear, courseOf, h, money, profileStrip, ridersOff, trackMap, WEATHER } from './dom';
 
-const WEATHER: Record<WeatherId, string> = { CLEAR: 'Clear', MIST: 'Morning mist', WIND: 'Windy', CLOUD: 'Overcast', DUSK: 'Dusk', SUNSET: 'Sunset', NIGHT: 'Under lights', RAIN: 'Rain', STORM: 'Storm' };
 const MEDAL = ['No medal', 'Bronze', 'Silver', 'Gold'];
 const FORMAT: Record<EventDef['format'], string> = { RACE: 'Race', PRACTICE: 'Practice', QUALIFY: 'Qualifying', HEAT: 'Heat race', LCQ: 'Qualifier', MAIN: 'Main event', ELIMINATION: 'Elimination', RIVAL: 'Head to head', ENDURANCE: 'Endurance', CLIMB: 'Time trial', LESSON: 'Lesson', TAKEDOWN: 'Grudge match', FREESTYLE: 'Freestyle', SALVAGE: 'Search' };
 

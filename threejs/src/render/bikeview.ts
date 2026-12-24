@@ -141,6 +141,10 @@ export class BikeView {
   private bob = 0; private bobV = 0; private sway = 0; private surge = 0; private pvy = 0; private pvt = 0; private squash = 0;
   private time = Math.random() * 10;
   private rag: Ragdoll | null = null;
+  /** Where the rider is while they are off the bike. */
+  get thrown(): THREE.Vector3 | null {
+    return this.rag?.chest ?? null;
+  }
   /** How far a boot is stretched out sideways, + right. */
   private boot = 0;
   mood: Mood = 'ride';
@@ -515,12 +519,17 @@ class Ragdoll {
   private readonly p: THREE.Vector3[] = [];
   private readonly o: THREE.Vector3[] = [];
   private readonly links: [number, number, number, number][] = [];
+  private readonly low: boolean[] = new Array(15).fill(false);
   private acc = 0;
+  /** Where the rider's chest is. */
+  get chest() {
+    return this.p[1];
+  }
   private static readonly SRC: BoneName[] = ['hips', 'chest', 'head', 'upperArmR', 'foreArmR', 'handR', 'upperArmL', 'foreArmL', 'handL', 'thighR', 'shinR', 'footR', 'thighL', 'shinL', 'footL'];
 
   constructor(v: BikeView, pose: Pose) {
     const fwd = V(-Math.sin(pose[P.YAW]), 0, -Math.cos(pose[P.YAW]));
-    const vel = V().copy(fwd).multiplyScalar(Math.max(4, pose[P.VT]) * 0.86);
+    const vel = V().copy(fwd).multiplyScalar(Math.max(4, pose[P.VT]) * 1.02);
     vel.y = Math.max(pose[P.VY], 0) + 3.4;
     // go the way they were shoved
     const side = clamp(pose[P.VL], -6, 6) * 0.75;
@@ -556,6 +565,7 @@ class Ragdoll {
         p.add(t1);
         p.y -= 13 * h * h;
       }
+      this.low.fill(false);
       for (let it = 0; it < 7; it++) {
         for (const [a, b, len, k] of this.links) {
           t1.subVectors(this.p[b], this.p[a]);
@@ -569,13 +579,19 @@ class Ragdoll {
           const p = this.p[i], g = ground(p.x, p.z) + (i < 2 ? 0.15 : i === 2 ? 0.16 : 0.07);
           if (p.y < g) {
             p.y = g;
+            this.low[i] = true;
             const o = this.o[i];
-            o.x += (p.x - o.x) * 0.1;
-            o.z += (p.z - o.z) * 0.1;
             o.y = Math.min(o.y, p.y + (o.y - p.y) * 0.4);
           }
         }
       }
+      // whatever touches the ground scrubs off speed, so the rider slides and rolls to a stop beside the bike
+      this.low.forEach((on, i) => {
+        if (!on) return;
+        const p = this.p[i], o = this.o[i];
+        o.x += (p.x - o.x) * 0.085;
+        o.z += (p.z - o.z) * 0.085;
+      });
     }
   }
 

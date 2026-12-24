@@ -168,6 +168,7 @@ export class Race {
     this.r = rng(opt.seed);
     this.rk = rng((opt.seed ^ 0x6b1c5) >>> 0);
     this.dir = ev.reverse ? -1 : 1;
+    if (colliders) colliders.way = ev.reverse ? -1 : 1;
     this.totalLaps = c.closed ? ev.laps : 1;
     const L = ev.lesson;
     this.lapLength = L ? L.s1 - L.s0 : c.closed ? c.length : c.finishS - c.startS;

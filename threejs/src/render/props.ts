@@ -20,6 +20,8 @@ export class Props {
   readonly gateBars: THREE.Group[] = [];
   private readonly lods: { mesh: THREE.InstancedMesh; at: number; far: number }[] = [];
   private gateT = 0;
+  /** Corner signs for riders going round forwards, and backwards. */
+  private readonly ways: [THREE.Object3D[], THREE.Object3D[]] = [[], []];
 
   constructor(private readonly assets: Assets, private readonly scenery: Scenery, crowdDetail: number, lodScale = 1) {
     this.solid = solidMaterial({ lamp: this.lamp });
@@ -47,6 +49,7 @@ export class Props {
         m.receiveShadow = true;
         m.computeBoundingSphere();
         m.name = k;
+        if (k === 'arrow') (Number(v) < 2 ? this.ways[0] : this.ways[1]).push(m);
         this.group.add(m);
         return m;
       };
@@ -106,6 +109,11 @@ export class Props {
       this.group.add(g);
     }
     this.setGate(0);
+    this.setWay(false);
+  }
+
+  setWay(reverse: boolean) {
+    this.ways.forEach((l, i) => l.forEach((m) => (m.visible = (i === 1) === reverse)));
   }
 
   /** 0 up, 1 dropped flat. */

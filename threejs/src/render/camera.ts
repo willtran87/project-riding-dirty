@@ -23,6 +23,8 @@ export class CameraRig {
   private roll = 0;
   private t = 0;
   private fresh = true;
+  /** Shift toward a rider who has come off, so they stay in the picture with the bike. */
+  private readonly off = new THREE.Vector3();
   private readonly tvPos = new THREE.Vector3();
   private tvS = -1;
   lookBack = false;
@@ -32,6 +34,7 @@ export class CameraRig {
   reset() {
     this.fresh = true;
     this.trauma = 0;
+    this.off.set(0, 0, 0);
     this.tvS = -1;
   }
   shake(v: number) {
@@ -41,11 +44,14 @@ export class CameraRig {
     this.kick = Math.min(1, this.kick + v);
   }
 
-  follow(p: Pose, dt: number, terrain: Terrain, course: Course, head: THREE.Vector3 | null) {
+  follow(p: Pose, dt: number, terrain: Terrain, course: Course, head: THREE.Vector3 | null, thrown: THREE.Vector3 | null = null) {
     this.t += dt;
     this.trauma = Math.max(0, this.trauma - dt * 1.7);
     this.kick = damp(this.kick, 0, 3, dt);
-    const v = Math.max(0, p[P.VT]), x = p[P.X], y = p[P.Y], z = p[P.Z], cam = this.cam;
+    if (thrown) B.set(thrown.x - p[P.X], 0, thrown.z - p[P.Z]).multiplyScalar(0.55).clampLength(0, 7);
+    else B.set(0, 0, 0);
+    this.off.lerp(B, 1 - Math.exp(-7 * dt));
+    const v = Math.max(0, p[P.VT]), x = p[P.X] + this.off.x, y = p[P.Y], z = p[P.Z] + this.off.z, cam = this.cam;
     const back = this.lookBack ? Math.PI : 0;
     // from inside the helmet, clip the collar and shoulders away
     const near = this.mode === 'HELMET' && head ? 0.44 : 0.12;
@@ -75,7 +81,7 @@ export class CameraRig {
     if (this.fresh) this.yaw = heading;
     this.yaw = wrapPi(this.yaw + wrapPi(heading - this.yaw) * (1 - Math.exp(-(air ? 1.6 : 4.6) * dt)));
     const yaw = this.yaw + back;
-    this.dist = damp(this.dist, (close ? 3.15 : 4.55) + v * 0.035 + (p[P.BOOST] === 1 ? 0.7 : 0), 4, dt);
+    this.dist = damp(this.dist, (close ? 3.15 : 4.55) + v * 0.035 + (p[P.BOOST] === 1 ? 0.7 : 0) + this.off.length() * 0.7, 4, dt);
     const h = (close ? 1.25 : 1.78) + v * 0.012;
     if (this.fresh) this.y = y;
     this.y = damp(this.y, y, air ? 7 : 11, dt);
