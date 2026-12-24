@@ -22,7 +22,7 @@ mkdirSync(out, { recursive: true });
 const b = await chromium.launch({ headless: true, channel: 'chromium', args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
 const p = await b.newPage({ viewport: { width: 1440, height: 810 } });
 p.on('pageerror', (e) => console.log('PAGEERROR', e.message));
-await p.goto(process.env.PLAY_URL ?? 'http://localhost:5178/');
+await p.goto(process.env.PLAY_URL ?? 'http://localhost:5178/?menu');
 const menu = () => p.waitForFunction(() => window.app?.state === 'MENU', null, { timeout: 60000 });
 await menu();
 // a rider part way through a career

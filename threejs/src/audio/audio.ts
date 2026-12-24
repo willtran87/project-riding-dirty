@@ -76,6 +76,8 @@ export interface Listen {
   rain: number;
   wind: number;
   others: { rpm: number; throttle: number; dist: number; pan: number; closing: number }[];
+  /** How loud the rider's own engine is, 1 unless something else is listening in. */
+  own?: number;
 }
 
 export class GameAudio {
@@ -162,6 +164,19 @@ export class GameAudio {
     this.wantLevel = l;
     if (this.music) this.music.level = l;
   }
+  /** Stop the usual music and let something else play in its place, until `reprise`. */
+  lend<T>(make: (c: AudioContext, out: AudioNode) => T): T | null {
+    if (!this.ctx || !this.music) return null;
+    this.music.stop();
+    return make(this.ctx, this.mus);
+  }
+  reprise() {
+    this.music?.start();
+  }
+  /** Stop the clock, sound and all, while nobody is looking. */
+  hold(on: boolean) {
+    if (this.ctx) void (on ? this.ctx.suspend() : this.ctx.resume());
+  }
   /** Fade the riding sounds in or out (menus, pause). */
   riding(on: boolean) {
     this.muted = !on;
@@ -174,7 +189,7 @@ export class GameAudio {
     if (!c || this.muted) return;
     const t = c.currentTime, set = (p: AudioParam, v: number, k = 0.05) => p.setTargetAtTime(v, t, k);
     const load = l.crashed ? 0 : sat(l.throttle * 0.95 + (l.boost ? 0.3 : 0));
-    this.me.set(l.rpm, load, l.helmet ? 0.42 : 0.36, 0, (l.helmet ? 2400 : 3600) + load * 5200 + l.rpm * 1800);
+    this.me.set(l.rpm, load, (l.helmet ? 0.42 : 0.36) * (l.own ?? 1), 0, (l.helmet ? 2400 : 3600) + load * 5200 + l.rpm * 1800);
     for (let i = 0; i < this.rivals.length; i++) {
       const o = l.others[i];
       if (!o || o.dist > 70) this.rivals[i].mute();

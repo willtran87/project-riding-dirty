@@ -6,7 +6,9 @@ const [event, prefix, ...want] = process.argv.slice(2);
 const b = await chromium.launch({ headless: true, channel: 'chromium', args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
 const p = await b.newPage({ viewport: { width: 1280, height: 720 } });
 p.on('pageerror', (e) => console.log('PAGEERROR', e.message));
-await p.goto((process.env.PLAY_URL ?? 'http://localhost:5178/') + (process.env.LOOK_QUERY ?? ''));
+const url = new URL(process.env.LOOK_QUERY ?? '', process.env.PLAY_URL ?? 'http://localhost:5178/');
+url.searchParams.set('menu', '');
+await p.goto(url.href);
 await p.waitForFunction(() => window.app?.state === 'MENU', null, { timeout: 60000 });
 await p.evaluate(async (id) => {
   const m = await import('/src/data/events.ts'), app = window.app;

@@ -1,11 +1,11 @@
 import { noiseBuffer } from './synth';
 
-const BPM = 143, S16 = 60 / BPM / 4;
-const hz = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
+export const BPM = 143, S16 = 60 / BPM / 4;
+export const hz = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
 /** Root, and whether the chord is a bare fifth (power chord) plus colour for the lead. */
 const PROG_A = [38, 38, 34, 36], PROG_B = [38, 41, 43, 33];
-const RIFF = [1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0], RIFF2 = [1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1];
-const LEAD = [[0, 12], [3, 15], [6, 17], [8, 19], [11, 17], [14, 15]], LEAD2 = [[0, 19], [4, 17], [6, 15], [10, 12], [12, 10], [14, 12]];
+export const RIFF = [1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0], RIFF2 = [1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1];
+export const LEAD = [[0, 12], [3, 15], [6, 17], [8, 19], [11, 17], [14, 15]], LEAD2 = [[0, 19], [4, 17], [6, 15], [10, 12], [12, 10], [14, 12]];
 
 /** D-minor garage-punk score at 143 BPM that adds players as the race heats up. */
 export class Music {
@@ -15,18 +15,18 @@ export class Music {
   private bar = 0;
   private step = 0;
   private next = 0;
-  private timer = 0;
+  protected timer = 0;
   private cur = 0;
-  private readonly noise: AudioBuffer;
-  private readonly amp: WaveShaperNode;
-  private readonly ampIn: GainNode;
-  private readonly bassF: BiquadFilterNode;
-  private readonly drums: GainNode;
-  private readonly guitar: GainNode;
-  private readonly lead: GainNode;
-  private readonly pad: GainNode;
+  protected readonly noise: AudioBuffer;
+  protected readonly amp: WaveShaperNode;
+  protected readonly ampIn: GainNode;
+  protected readonly bassF: BiquadFilterNode;
+  protected readonly drums: GainNode;
+  protected readonly guitar: GainNode;
+  protected readonly lead: GainNode;
+  protected readonly pad: GainNode;
 
-  constructor(private readonly ctx: AudioContext, dest: AudioNode) {
+  constructor(protected readonly ctx: AudioContext, dest: AudioNode) {
     const c = ctx, g = (v: number, to: AudioNode) => {
       const n = c.createGain();
       n.gain.value = v;
@@ -135,7 +135,7 @@ export class Music {
     if (l === 3) for (const [at, n] of b % 4 < 2 ? LEAD : LEAD2) if (at === s) this.solo(t, root + 24 + n - (root === 34 || root === 33 ? 0 : 0), S16 * 2.2);
   }
 
-  private env(v: number, t: number, a: number, d: number, to: AudioNode) {
+  protected env(v: number, t: number, a: number, d: number, to: AudioNode) {
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
     g.gain.linearRampToValueAtTime(v, t + a);
@@ -143,7 +143,7 @@ export class Music {
     g.connect(to);
     return g;
   }
-  private osc(type: OscillatorType, f: number, t: number, d: number, to: AudioNode, det = 0) {
+  protected osc(type: OscillatorType, f: number, t: number, d: number, to: AudioNode, det = 0) {
     const o = this.ctx.createOscillator();
     o.type = type;
     o.frequency.setValueAtTime(f, t);
@@ -153,7 +153,7 @@ export class Music {
     o.stop(t + d + 0.05);
     return o;
   }
-  private hiss(t: number, d: number, v: number, f: number, type: BiquadFilterType, to: AudioNode, q = 0.8) {
+  protected hiss(t: number, d: number, v: number, f: number, type: BiquadFilterType, to: AudioNode, q = 0.8) {
     const s = this.ctx.createBufferSource(), bq = this.ctx.createBiquadFilter();
     s.buffer = this.noise;
     bq.type = type;
@@ -162,34 +162,34 @@ export class Music {
     s.connect(bq).connect(this.env(v, t, 0.001, d, to));
     s.start(t, Math.random() * 0.5, d + 0.05);
   }
-  private kick(t: number, v: number) {
+  protected kick(t: number, v: number) {
     const o = this.osc('sine', 150, t, 0.22, this.env(v * 0.9, t, 0.002, 0.2, this.drums));
     o.frequency.exponentialRampToValueAtTime(46, t + 0.09);
     this.hiss(t, 0.012, v * 0.3, 3200, 'highpass', this.drums);
   }
-  private snare(t: number, v: number) {
+  protected snare(t: number, v: number) {
     this.osc('triangle', 196, t, 0.1, this.env(v * 0.42, t, 0.001, 0.09, this.drums)).frequency.exponentialRampToValueAtTime(150, t + 0.08);
     this.hiss(t, 0.15, v * 0.5, 1900, 'highpass', this.drums, 0.6);
   }
-  private hat(t: number, v: number, d = 0.035) {
+  protected hat(t: number, v: number, d = 0.035) {
     this.hiss(t, d, v, 7800, 'highpass', this.drums);
   }
-  private crash(t: number, v: number) {
+  protected crash(t: number, v: number) {
     this.hiss(t, 1.3, v, 5200, 'highpass', this.drums, 0.3);
   }
-  private tom(t: number, f: number, v: number) {
+  protected tom(t: number, f: number, v: number) {
     this.osc('sine', f, t, 0.2, this.env(v, t, 0.002, 0.18, this.drums)).frequency.exponentialRampToValueAtTime(f * 0.6, t + 0.16);
   }
-  private bass(t: number, m: number, d: number, v: number) {
+  protected bass(t: number, m: number, d: number, v: number) {
     const e = this.env(v, t, 0.004, d, this.bassF);
     this.osc('sawtooth', hz(m), t, d, e);
     this.osc('square', hz(m), t, d, e, 6);
   }
-  private chord(t: number, m: number, d: number, v: number) {
+  protected chord(t: number, m: number, d: number, v: number) {
     const e = this.env(0.3 * v, t, 0.003, d, this.ampIn);
     for (const [n, det] of [[0, -6], [0, 7], [7, 3], [12, -4]]) this.osc('sawtooth', hz(m + n), t, d, e, det);
   }
-  private solo(t: number, m: number, d: number) {
+  protected solo(t: number, m: number, d: number) {
     const e = this.env(0.5, t, 0.008, d, this.lead), f = this.ctx.createBiquadFilter();
     f.type = 'lowpass';
     f.frequency.value = 2600;
@@ -197,10 +197,10 @@ export class Music {
     this.osc('square', hz(m), t, d, f, 5);
     this.osc('sawtooth', hz(m), t, d, f, -7);
   }
-  private pluck(t: number, m: number, v: number) {
+  protected pluck(t: number, m: number, v: number) {
     this.osc('triangle', hz(m), t, 0.3, this.env(v, t, 0.003, 0.28, this.out));
   }
-  private padNote(t: number, m: number, d: number) {
+  protected padNote(t: number, m: number, d: number) {
     const g = this.ctx.createGain(), f = this.ctx.createBiquadFilter();
     g.gain.setValueAtTime(0.0001, t);
     g.gain.linearRampToValueAtTime(0.055, t + 0.6);
