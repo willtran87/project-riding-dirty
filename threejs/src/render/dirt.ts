@@ -45,10 +45,15 @@ export class Dirt {
       v.point(0, -COM_H, -0.72, V1);
       fx.marks.add(i * 2 + 1, V1.x, T.height(V1.x, V1.z) + 0.03, V1.z, Math.cos(yaw), -Math.sin(yaw), 0.045, 0.5);
     }
-    if (p[P.CRASH] > 0 && p[P.CRASH] < 0.9 && vt > 3) {
-      V1.set(p[P.X], T.height(p[P.X], p[P.Z]) + 0.1, p[P.Z]);
-      fx.puff(V1, V2.set(0, 0, 0), 0.9 * this.dry, tint, dt, 1);
-    }
+    if (p[P.CRASH] <= 0) return;
+    // the bike ploughs along on its side, and the rider leaves a trail of their own
+    const floor = T.height(p[P.X], p[P.Z]), body = v.fallen;
+    if (p[P.CRASH] < 0.9 && vt > 3 && p[P.Y] - floor < 0.6) fx.puff(V1.set(p[P.X], floor + 0.1, p[P.Z]), V2.set(0, 0, 0), 0.9 * this.dry, tint, dt, 1);
+    if (!body || surf === 'WATER') return;
+    V1.copy(body.contact);
+    if (body.thud) fx.burst(V1, 0.2 + sat(body.thud / 9) * 0.5, tint, this.dry);
+    else if (body.touching && body.pace > 2 && dist < 80) fx.puff(V1, V2.set(0, 0, 0), sat(body.pace / 12) * 0.6 * this.dry * far, tint, dt, 1);
+    body.thud = 0;
   }
   /** A bike or a rider coming down hard. */
   burst(p: Pose, k: number) {
@@ -64,6 +69,8 @@ export class Dirt {
   /** Dust off their gear where a boot lands. */
   boot(from: Pose, to: Pose, down: boolean) {
     V1.set(to[P.X] + (from[P.X] - to[P.X]) * 0.35, to[P.Y] + 0.32, to[P.Z] + (from[P.Z] - to[P.Z]) * 0.35);
-    this.stage.fx.burst(V1, down ? 0.4 : 0.22, this.tintFor(to), 0.75);
+    // it hangs around them, so it moves with them at first
+    const yaw = to[P.YAW], v = to[P.VT] * 0.7;
+    this.stage.fx.puff(V1, V2.set(-Math.sin(yaw) * v, 0, -Math.cos(yaw) * v), down ? 0.5 : 0.3, this.tintFor(to), 0.4, 1);
   }
 }

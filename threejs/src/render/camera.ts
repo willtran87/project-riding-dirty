@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, damp, lerp, sat, wrapPi } from '../core/math';
+import { clamp, damp, lerp, sat, smooth, wrapPi } from '../core/math';
 import { POSE as P, type Pose } from '../sim/pose';
 import type { Course } from '../world/course';
 import type { Terrain } from '../world/terrain';
@@ -41,11 +41,13 @@ export class CameraRig {
     this.kick = Math.min(1, this.kick + v);
   }
 
-  follow(p: Pose, dt: number, terrain: Terrain, course: Course, head: THREE.Vector3 | null) {
+  /** `body` is where a fallen rider is. The camera leaves the bike to it and stays with them. */
+  follow(p: Pose, dt: number, terrain: Terrain, course: Course, head: THREE.Vector3 | null, body: THREE.Vector3 | null = null) {
     this.t += dt;
     this.trauma = Math.max(0, this.trauma - dt * 1.7);
     this.kick = damp(this.kick, 0, 3, dt);
-    const v = Math.max(0, p[P.VT]), x = p[P.X], y = p[P.Y], z = p[P.Z], cam = this.cam;
+    const down = body ? smooth(0, 0.4, p[P.CRASH]) : 0, cam = this.cam, v = Math.max(0, p[P.VT]);
+    const x = lerp(p[P.X], body?.x ?? 0, down), y = lerp(p[P.Y], (body?.y ?? 0) + 0.2, down), z = lerp(p[P.Z], body?.z ?? 0, down);
     const back = this.lookBack ? Math.PI : 0;
     // from inside the helmet, clip the collar and shoulders away
     const near = this.mode === 'HELMET' && head ? 0.44 : 0.12;
@@ -53,7 +55,7 @@ export class CameraRig {
       cam.near = near;
       cam.updateProjectionMatrix();
     }
-    if (this.mode === 'TV') return this.tv(p, dt, terrain, course);
+    if (this.mode === 'TV') return this.tv(x, y, z, dt, terrain, course);
     if (this.mode === 'HELMET' && head) {
       cam.rotation.order = 'YXZ';
       cam.position.copy(head);
@@ -73,7 +75,7 @@ export class CameraRig {
     const slip = Math.atan2(p[P.VL], Math.max(v, 4));
     const heading = p[P.YAW] - slip * 0.6;
     if (this.fresh) this.yaw = heading;
-    this.yaw = wrapPi(this.yaw + wrapPi(heading - this.yaw) * (1 - Math.exp(-(air ? 1.6 : 4.6) * dt)));
+    this.yaw = wrapPi(this.yaw + wrapPi(heading - this.yaw) * (1 - Math.exp(-(air ? 1.6 : 4.6) * (1 - down) * dt)));
     const yaw = this.yaw + back;
     this.dist = damp(this.dist, (close ? 3.15 : 4.55) + v * 0.035 + (p[P.BOOST] === 1 ? 0.7 : 0), 4, dt);
     const h = (close ? 1.25 : 1.78) + v * 0.012;
@@ -93,7 +95,7 @@ export class CameraRig {
       cam.position.y = damp(cam.position.y, A.y, 13, dt);
       cam.position.y = Math.max(cam.position.y, floor - 0.2);
     }
-    const ahead = 3.6 + v * 0.16;
+    const ahead = lerp(3.6 + v * 0.16, 1.2, down);
     B.set(x - s * ahead, gy + 0.62, z - c * ahead);
     B.y += clamp(terrain.height(B.x, B.z) + 0.9 - B.y, -2.4, 2.4) * 0.35;
     if (this.fresh) this.look.copy(B);
@@ -110,9 +112,9 @@ export class CameraRig {
   }
 
   /** Trackside operator: picks a spot ahead, pans and zooms, then cuts to the next. */
-  private tv(p: Pose, dt: number, terrain: Terrain, course: Course) {
-    const pr = course.project(p[P.X], p[P.Z], -1, { s: 0, d: 0, i: 0 });
-    A.set(p[P.X], p[P.Y] + 0.4, p[P.Z]);
+  private tv(x: number, y: number, z: number, dt: number, terrain: Terrain, course: Course) {
+    const pr = course.project(x, z, -1, { s: 0, d: 0, i: 0 });
+    A.set(x, y + 0.4, z);
     const gone = this.tvPos.distanceTo(A) > 58;
     if (this.tvS < 0 || this.fresh || (gone && pr.s > this.tvS)) {
       const s = course.wrap(pr.s + 26), k = course.sample(course.k, s), side = Math.abs(k) > 0.008 ? -Math.sign(k) : Math.floor(s / 50) % 2 ? 1 : -1;
