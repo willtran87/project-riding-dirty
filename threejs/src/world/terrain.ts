@@ -23,6 +23,12 @@ export interface Tile {
   coarse: Float32Array;
 }
 
+/** Height `r` cut into benches of `step` metres: level ground, then a face, steepest at its top edge, over the last `face` of each step. */
+const benches = (r: number, step: number, face: number) => {
+  const q = r / step + 0.4, i = Math.floor(q), f = q - i;
+  return (i + 0.06 * Math.min(1, f / (1 - face)) + 0.94 * Math.max(0, (f - 1 + face) / face) ** 1.35) * step;
+};
+
 /** Ground carved from biome relief plus the course. Physics and rendering read the same samples. */
 export class Terrain {
   readonly tiles = new Map<number, Tile>();
@@ -91,12 +97,13 @@ export class Terrain {
 
   private influenceAt(x: number, z: number) {
     let sw = 0, sh = 0, d2 = 1e12;
-    const f = this.infl;
+    const f = this.infl, cut = this.course.def.id === 'QUARRY';
     for (let i = 0; i < f.length; i += 3) {
       const dx = x - f[i], dz = z - f[i + 2];
       const q = dx * dx + dz * dz;
       if (q < d2) d2 = q;
-      const w = 1 / ((q + 60) * Math.sqrt(q + 60));
+      // quarry roads stand on their own level, so the land between two of them breaks into a face
+      const w = cut ? 1 / (q + 40) ** 4 : 1 / ((q + 60) * Math.sqrt(q + 60));
       sw += w;
       sh += w * f[i + 1];
     }
@@ -131,12 +138,10 @@ export class Terrain {
     const far = smooth(16, 95, d), wide = smooth(60, 420, d);
     switch (this.course.def.id) {
       case 'QUARRY': {
-        // benches: the hill is cut into terraces away from the haul road
-        let r = (n.fbm(x / 170, z / 170, 4) * 26 + 7) * far + wide * (n.fbm(x / 420 + 9, z / 420, 3) * 60 + 6);
-        const step = 7.5, q = (h + r) / step, f = q - Math.floor(q);
-        const terr = (Math.floor(q) + smooth(0.62, 0.95, f)) * step;
-        r = lerp(h + r, terr, 0.72 * far) - h;
-        return h + r + n.fbm(x / 21, z / 21, 3) * 1.1 * smooth(8, 40, d) + m.at(x / 6, z / 6) * 0.16;
+        // worked faces above and below the haul road
+        const r = (n.fbm(x / 170, z / 170, 4) * 30 + 9) * smooth(14, 70, d) + wide * (n.fbm(x / 420 + 9, z / 420, 3) * 60 + 6);
+        const rough = n.fbm(x / 21, z / 21, 3);
+        return h + lerp(r, benches(r + rough * 1.6, 11, 0.11), 0.94 * smooth(15, 34, d)) + rough * 0.7 * smooth(8, 40, d) + m.at(x / 6, z / 6) * 0.16;
       }
       case 'PINE': {
         const r = n.fbm(x / 210, z / 210, 4) * 34 * far + wide * (m.ridge(x / 520, z / 520, 4) * 150 - 42);
@@ -144,8 +149,10 @@ export class Terrain {
       }
       default: {
         const dune = Math.pow(Math.abs(n.fbm(x / 120, z / 120, 3)), 0.8) * 9;
-        const r = (dune - 1.5) * far + wide * (n.fbm(x / 380, z / 380, 3) * 26 + 5);
-        return h + r + n.fbm(x / 18, z / 18, 3) * 0.75 * smooth(8, 40, d) + m.at(x / 5, z / 5) * 0.12;
+        const r = (dune - 1.5) * far + wide * (n.fbm(x / 380, z / 380, 3) * 26 + 5), rough = n.fbm(x / 18, z / 18, 3);
+        // red rock ledges break out of the sand in places
+        const ledge = smooth(-0.3, -0.05, m.fbm(x / 210, z / 210, 2)) * smooth(20, 44, d);
+        return h + lerp(r, benches(r * 2.4 + rough, 4.6, 0.13), ledge) + rough * 0.75 * smooth(8, 40, d) + m.at(x / 5, z / 5) * 0.12;
       }
     }
   }

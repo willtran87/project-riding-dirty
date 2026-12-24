@@ -29,7 +29,7 @@ class SpeedEffect extends Effect {
     super('SpeedEffect', /* glsl */ `
       uniform float uAmt; uniform vec2 uC;
       void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
-        vec2 d = uv - uC; float r = dot(d, d); float k = uAmt * smoothstep(.04, .5, r);
+        vec2 d = uv - uC; float r = dot(d, d); float k = uAmt * smoothstep(.09, .55, r);
         if (k < .0015) { outputColor = inputColor; return; }
         vec3 s = inputColor.rgb; float j = fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584))));
         for (int i = 1; i < 9; i++) s += texture2D(inputBuffer, uv - d * k * ((float(i) + j - .5) / 9.)).rgb;

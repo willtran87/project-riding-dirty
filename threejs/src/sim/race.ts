@@ -127,7 +127,7 @@ export class Race {
   goalDone = false;
   overAt = Infinity;
   aborted = false;
-  readonly crates: { x: number; y: number; z: number; got: boolean }[] = [];
+  readonly crates: { x: number; y: number; z: number; s: number; got: boolean }[] = [];
   readonly solo: boolean;
   private readonly r: Rng;
   /** Kept apart so that kicking never changes the rest of the draw. */
@@ -222,21 +222,28 @@ export class Race {
 
   private placeCrates() {
     const c = this.course, T = this.terrain;
-    const n = { x: 0, y: 1, z: 0 };
+    const n = { x: 0, y: 1, z: 0 }, q = { x: 0, z: 0 };
     for (let i = 0; i < 6; i++) {
-      let best = { x: 0, z: 0 }, bs = -1e9;
+      let best = { x: 0, z: 0 }, at = 0, bs = -1e9;
       for (let k = 0; k < 40; k++) {
         const s = lerp(c.startS + 90, c.finishS - 160, (i + this.r.range(0.2, 0.8)) / 6), d = this.r.sign() * (c.hw + this.r.range(9, 30));
         const p = c.pointAt(s, d, { x: 0, z: 0 });
         T.normal(p.x, p.z, n, 1.5);
         const blocked = this.colliders?.near(p.x, p.z).some((o) => Math.hypot(o.x - p.x, o.z - p.z) < o.r + 1.6);
-        const score = n.y * 10 + Math.abs(d) * 0.05 - (blocked ? 9 : 0);
+        let score = n.y * 10 + Math.abs(d) * 0.05 - (blocked ? 9 : 0);
+        // never at the top or bottom of a rock face: the ground must be rideable all the way from the course
+        for (let a = c.hw + 3; a < Math.abs(d); a += 2) {
+          c.pointAt(s, Math.sign(d) * a, q);
+          T.normal(q.x, q.z, n, 1);
+          score -= Math.max(0, 0.86 - n.y) * 40;
+        }
         if (score > bs) {
           bs = score;
           best = p;
+          at = s;
         }
       }
-      this.crates.push({ x: best.x, z: best.z, y: T.height(best.x, best.z), got: false });
+      this.crates.push({ x: best.x, z: best.z, y: T.height(best.x, best.z), s: at, got: false });
     }
   }
 
@@ -732,15 +739,36 @@ export class Race {
     return { ahead: a && a.finish === null ? { name: a.name, number: a.number, gap: (a.prog - P.prog) / v, color: a.rider?.livery.paint ?? '' } : null, behind: b ? { name: b.name, number: b.number, gap: (P.prog - b.prog) / v, color: b.rider?.livery.paint ?? '' } : null };
   }
 
+  /** The crate that is the shortest ride away, and the point to steer for: straight at it, or along the course when a rock face is in between. */
   nearestCrate() {
-    const b = this.player.bike;
-    let best: { x: number; z: number; d: number } | null = null;
-    for (const k of this.crates) {
+    const b = this.player.bike, c = this.course, L = c.length;
+    let best: { x: number; z: number; d: number; to: { x: number; z: number } } | null = null, bw = Infinity, aim = -1;
+    for (let i = 0; i < this.crates.length; i++) {
+      const k = this.crates[i];
       if (k.got) continue;
-      const d = Math.hypot(k.x - b.x, k.z - b.z);
-      if (!best || d < best.d) best = { x: k.x, z: k.z, d };
+      const d = Math.hypot(k.x - b.x, k.z - b.z), clear = d < 150 && this.rideable(b.x, b.z, k.x, k.z);
+      let ds = k.s - b.proj.s;
+      if (c.closed) ds -= Math.round(ds / L) * L;
+      // stick with the present one unless another is clearly closer
+      const way = (clear ? d : Math.max(d, Math.abs(ds) + 40)) - (i === this.aim ? 20 : 0);
+      if (way >= bw) continue;
+      bw = way;
+      aim = i;
+      const on = Math.abs(b.proj.d) < c.hw + 2;
+      best = { x: k.x, z: k.z, d, to: clear ? k : c.pointAt(b.proj.s + Math.max(-1, Math.min(1, ds / 12)) * (on ? 26 : 10), 0, { x: 0, z: 0 }) };
     }
+    this.aim = aim;
     return best;
+  }
+  private aim = -1;
+  /** Nothing along a straight line too steep to ride up, down or across. */
+  private rideable(ax: number, az: number, bx: number, bz: number) {
+    const n = Math.ceil(Math.hypot(bx - ax, bz - az) / 2), up = { x: 0, y: 1, z: 0 };
+    for (let i = 1; i <= n; i++) {
+      this.terrain.normal(ax + ((bx - ax) * i) / n, az + ((bz - az) * i) / n, up, 1);
+      if (up.y < 0.84) return false;
+    }
+    return true;
   }
 
   /** Everyone's result; riders still out on track get a projected time. */

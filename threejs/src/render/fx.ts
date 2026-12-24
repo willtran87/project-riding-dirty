@@ -54,9 +54,10 @@ varying vec2 vUv; varying vec4 vC; varying float vK; varying float vFog; varying
 void main() {
   float f = 1. - exp(-fogDensity * fogDensity * vFog * vFog);
   if (vK > .5) {
-    vec2 q = (fract(vUv * 2.) - .5) * 2.; float r = length(q) + .25 * sin(atan(q.y, q.x) * 3. + vSeed * 20.);
-    if (r > .8) discard;
-    vec3 c = vC.rgb * (uAmb + uLit * (.4 - .5 * q.y));
+    // a lump of soil: an uneven outline, lit as if it were round
+    vec2 q = (fract(vUv * 2.) - .5) * 2.; float an = atan(q.y, q.x), r = length(q) * (1.18 + .13 * sin(an * 2. + vSeed * 20.) + .09 * sin(an * 5. + vSeed * 47.) + .05 * sin(an * 9. + vSeed * 91.));
+    if (r > 1.) discard;
+    vec3 c = vC.rgb * (uAmb * .8 + uLit * 1.1 * max(0., dot(vec3(q * r, sqrt(1. - r * r)), vec3(.32, .72, .45))));
     gl_FragColor = vec4(mix(c, fogColor, f), 1.);
     return;
   }
@@ -270,7 +271,7 @@ export class Fx {
     const n = amount * 150 * dt * this.density;
     for (let i = n + Math.random(); i >= 1; i--) {
       const s = 3 + Math.random() * 8 * amount, j = () => (Math.random() - 0.5) * 2.4;
-      this.c.copy(dirt).multiplyScalar(0.5 + Math.random() * 0.6);
+      this.c.copy(dirt).multiplyScalar(0.34 + Math.random() * 0.4);
       const big = Math.random();
       this.clods.emit(p.x + j() * 0.05, p.y + 0.04, p.z + j() * 0.05, dir.x * s + j(), (0.7 + Math.random() * 0.9) * (2 + amount * 4.2), dir.z * s + j(), 0.5 + Math.random() * 0.6, this.c, 0.025 + big * big * 0.085, 0, 1, 13);
     }
@@ -290,7 +291,7 @@ export class Fx {
     const n = Math.round(10 + power * 26 * this.density);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * 6.28, s = (1 + Math.random() * 3.4) * (0.5 + power);
-      this.c.copy(dirt).multiplyScalar(0.55 + Math.random() * 0.6);
+      this.c.copy(dirt).multiplyScalar(0.36 + Math.random() * 0.42);
       this.clods.emit(p.x, p.y + 0.05, p.z, Math.cos(a) * s, 1 + Math.random() * 3.6 * power, Math.sin(a) * s, 0.5 + Math.random() * 0.5, this.c, 0.03 + Math.random() * 0.07, 0, 1, 13);
       if (i % 2 === 0 && dry > 0.05) {
         this.c.copy(dirt).lerp(WHITE, 0.24).multiplyScalar(1.2);

@@ -19,6 +19,7 @@ const DUST: Record<TrackId, number> = { QUARRY: 0xb08455, PINE: 0x7a5c40, MESA: 
 
 /** Floodlights lit at once, always the nearest ones. */
 const LAMPS = 5;
+const LAMP = 27;
 
 /** All the visuals for one loaded event. */
 export class WorldView {
@@ -112,14 +113,16 @@ export class WorldView {
 
   updateLamps(focus: THREE.Vector3, level: number) {
     if (!this.lamps.length) return;
-    const near = this.world.scenery.lamps.map((l) => ({ l, d: Math.hypot(l.x - focus.x, l.z - focus.z) })).sort((a, b) => a.d - b.d);
+    const all = this.world.scenery.lamps, near = all.map((l) => ({ l, d: Math.hypot(l.x - focus.x, l.z - focus.z) })).sort((a, b) => a.d - b.d), real = new Map<unknown, number>();
     this.lamps.forEach((s, i) => {
       const n = near[i];
       if (!n) return;
       s.position.set(n.l.x, n.l.y, n.l.z);
       s.target.position.set(n.l.tx, n.l.y - 13.5, n.l.tz);
-      s.intensity = 17 * level * (1 - smooth(120, 190, n.d));
+      s.intensity = LAMP * level * (1 - smooth(120, 190, n.d));
+      real.set(n.l, s.intensity);
     });
+    this.ground.setLamps(all, (i) => LAMP * level - (real.get(all[i]) ?? 0));
   }
 
   dispose() {

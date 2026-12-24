@@ -407,7 +407,7 @@ export class Session {
       } else if (amt > 0.05) fx.roost(V1, V2, amt * far, tint, surf === 'MUD' ? 0 : this.dry, dt);
       if (surf !== 'MUD' && surf !== 'WATER') fx.puff(V1, V2, sat(vt / 24) * 0.2 * this.dry * sp.roost * far, tint, dt, 1);
       if (surf !== 'WATER' && surf !== 'ROCK') fx.marks.add(i * 2, V1.x, V1.y, V1.z, Math.cos(yaw), -Math.sin(yaw), 0.065 + p[P.SLIDE] * 0.03, 0.55 + amt * 0.4);
-      v.dirt = Math.min(0.85, v.dirt + dt * 0.006 * sp.roost * (surf === 'MUD' ? 4 : 1));
+      v.dirt = Math.min(0.6, v.dirt + dt * 0.0035 * sp.roost * (surf === 'MUD' ? 6 : 1));
       if (surf === 'WATER') v.dirt = Math.max(0.05, v.dirt - dt * 0.25);
     }
     if (p[P.GF] && vt > 1.5 && p[P.CRASH] <= 0 && dist < 45 && surf !== 'WATER') {
@@ -481,9 +481,12 @@ export class Session {
     this.stage.fx.marks.clear();
     if (this.race.weathers.length > 1) this.stage.setLook(this.looks[0]);
     this.views.forEach((v) => (v.mood = 'ride'));
+    this.muck ??= this.views.map((v) => v.dirt);
     this.audio.riding(true);
     this.audio.intensity(1);
   }
+  /** How dirty everyone was when the race ended. A replay starts clean again. */
+  private muck: number[] | null = null;
   seek(t: number) {
     this.t = Math.max(0, Math.min(this.rec.duration, t));
     this.rig.reset();
@@ -500,7 +503,10 @@ export class Session {
     for (let i = 0; i < this.shown.length; i++) this.rec.sample(i, this.t, this.shown[i]);
     this.stage.view!.props.setGate(sat((this.t - this.race.dropAt) * 5));
     const f = this.shown[this.focus], head = this.rig.mode === 'HELMET' ? this.views[this.focus].boneWorld('head', V3) : null;
-    this.views.forEach((v, i) => (v.hideHead = i === this.focus && !!head));
+    this.views.forEach((v, i) => {
+      v.hideHead = i === this.focus && !!head;
+      v.dirt = lerp(0.06, this.muck![i], this.t / this.rec.duration);
+    });
     this.rig.lookBack = false;
     this.rig.follow(f, dt * Math.max(k, 0.001), this.world.terrain, this.world.course, head);
     this.draw(dt, dt * k);

@@ -39,7 +39,7 @@ describe('salvage hunt', () => {
     ride(race, (r, c, t) => {
       const k = r.nearestCrate();
       if (!k) return;
-      steerTo(r, c, k.x, k.z);
+      steerTo(r, c, k.to.x, k.to.z);
       if (k.d < best - 3 || k.d > best + 60) { best = k.d; since = t; }
       // wedged against something: back off to one side for a moment
       if (t - since > 5) { c.steer = Math.floor(t / 7) % 2 ? 1 : -1; c.throttle = 0.7; if (t - since > 7.5) { since = t; best = k.d; } }

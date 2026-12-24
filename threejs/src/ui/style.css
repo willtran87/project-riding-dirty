@@ -246,7 +246,7 @@ input[type='range']::-moz-range-thumb { width: 1.1em; height: 1.5em; border: 0; 
 
 /* ---------------------------------------------------------------- hud */
 .hud { position: absolute; inset: 0; z-index: 2; font-variant-numeric: tabular-nums; }
-.hud.off > *, .open ~ .none { visibility: hidden; }
+.hud.off > *, .open ~ .none { visibility: hidden !important; }
 .hud > div, .hud > canvas { position: absolute; }
 .h-tl { left: var(--pad); top: calc(var(--pad) * 0.8); display: flex; gap: 0.9em; align-items: flex-start; }
 .h-place { background: var(--plate); color: var(--ink); clip-path: var(--num-plate); width: 6.1em; padding: 0.35em 0 0.75em; text-align: center; line-height: 1; transition: background 0.25s, color 0.25s; }
