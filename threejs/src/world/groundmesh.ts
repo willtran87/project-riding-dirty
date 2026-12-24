@@ -135,7 +135,8 @@ function tileMesh(T: Terrain, sun: Sun, t: Tile, shade: ReturnType<typeof treeSh
         const s = c.idx(Math.round(t.chain[o])), e = 1 - smooth(c.hw, c.hw + 2.5, Math.abs(lat));
         for (let k = 0; k < 4; k++) aK[o * 4 + k] = kinds[k][s] * e * 255;
       }
-      aT[o * 4] = lat;
+      // unsigned, so it does not pass through zero halfway between two legs of the course
+      aT[o * 4] = Math.abs(lat);
       aT[o * 4 + 1] = line;
       aT[o * 4 + 2] = bil(vis, S, u, v, S);
       aT[o * 4 + 3] = bil(shade.a, shade.W, u + sx, v + sz, shade.H);

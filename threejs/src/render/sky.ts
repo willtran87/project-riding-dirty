@@ -41,9 +41,9 @@ const MOD: Record<WeatherId, Partial<Look>> = {
   MIST: { elev: 17, sun: 0xffdca8, sunI: 3.5, zenith: 0x7fa3b8, horizon: 0xe6e3d2, fog: 0xccd3c6, fogD: 0.0048, envI: 0.82, clouds: 0.65, wet: 0.18, wind: 0.2, dust: 0.45, bloom: 0.8 },
   WIND: { fogD: 0.0021, wind: 1.6, dust: 1.7, clouds: 0.5 },
   CLOUD: { sunI: 1.6, sun: 0xe9ecee, zenith: 0x6d8396, horizon: 0xc3c8c8, fog: 0xb4b8b4, fogD: 0.0023, envI: 0.95, clouds: 0.92, cloudCol: 0xd7dadb, wind: 0.8, dust: 0.8 },
-  DUSK: { elev: 13, sun: 0xffb780, sunI: 3.7, zenith: 0x35538f, horizon: 0xedbb98, ground: 0x7f6a5a, fog: 0xbd9f8f, fogD: 0.0012, envI: 0.76, exposure: 1.06, clouds: 0.5, cloudCol: 0xffd6bc, lamps: 0.5, bloom: 0.8 },
-  SUNSET: { elev: 9, sun: 0xffa46a, sunI: 3.9, zenith: 0x34508c, horizon: 0xf3ab7e, ground: 0x8a6250, fog: 0xc39480, fogD: 0.0011, envI: 0.8, exposure: 1.1, clouds: 0.55, cloudCol: 0xffc2a2, lamps: 0.4, bloom: 0.85 },
-  NIGHT: { elev: 42, sun: 0xa9c0f2, sunI: 1.35, zenith: 0x0b1330, horizon: 0x2a3b63, ground: 0x14141a, fog: 0x1c2747, fogD: 0.0021, envI: 1.25, exposure: 1.35, clouds: 0.35, cloudCol: 0x36456b, stars: 1, lamps: 1, bloom: 1.0 },
+  DUSK: { elev: 13, sun: 0xffb872, sunI: 3.9, zenith: 0x2f5a94, horizon: 0xf6c795, ground: 0x7d6b54, fog: 0xbfa585, fogD: 0.0012, envI: 0.72, exposure: 1.06, clouds: 0.5, cloudCol: 0xffdcb0, lamps: 0.5, bloom: 0.8 },
+  SUNSET: { elev: 9, sun: 0xff9c52, sunI: 4.2, zenith: 0x2a568f, horizon: 0xffb066, ground: 0x86674a, fog: 0xc99b72, fogD: 0.0011, envI: 0.74, exposure: 1.1, clouds: 0.55, cloudCol: 0xffc890, lamps: 0.4, bloom: 0.85 },
+  NIGHT: { elev: 42, sun: 0x9db8f2, sunI: 0.62, zenith: 0x060a19, horizon: 0x1c2946, ground: 0x101016, fog: 0x111a33, fogD: 0.0021, envI: 0.95, exposure: 1.35, clouds: 0.35, cloudCol: 0x36456b, stars: 1, lamps: 1, bloom: 1.0 },
   RAIN: { sunI: 0.9, sun: 0xd6dee6, zenith: 0x51606e, horizon: 0x9aa4a8, fog: 0x8d989b, fogD: 0.0042, envI: 1.0, clouds: 1, cloudCol: 0xa9b2b8, rain: 0.6, wet: 0.8, wind: 1, dust: 0.1, lamps: 0.55, bloom: 0.8 },
   STORM: { sunI: 0.95, sun: 0xc4d2e0, zenith: 0x47545f, horizon: 0x87949a, fog: 0x74828a, fogD: 0.0058, envI: 1.3, exposure: 1.36, clouds: 1, cloudCol: 0x79848c, rain: 1, wet: 1, wind: 1.8, dust: 0, lamps: 1, bloom: 1 },
 };
@@ -74,7 +74,7 @@ void main() {
 const FRAG = /* glsl */ `
 varying vec3 vDir;
 uniform vec3 uSunDir, uSun, uZenith, uHorizon, uGround, uCloud, uFog;
-uniform float uTime, uClouds, uStars, uWind, uDisc;
+uniform float uTime, uClouds, uStars, uWind, uDisc, uLow;
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p); f = f * f * f * (f * (f * 6. - 15.) + 10.);
@@ -85,7 +85,8 @@ void main() {
   vec3 d = normalize(vDir);
   float h = d.y;
   float mu = dot(d, uSunDir);
-  vec3 col = mix(uHorizon, uZenith, pow(clamp(h * 1.18 + .02, 0., 1.), .52));
+  // with the sun low, red gives way first and blue last, so orange turns to blue through pale green and not through mauve
+  vec3 col = mix(uHorizon, uZenith, pow(vec3(clamp(h * 1.18 + .02, 0., 1.)), .52 * mix(vec3(1.), vec3(.6, .84, 1.06), uLow)));
   // sun-side warmth and forward scattering
   float low = exp(-max(h, 0.) * 5.);
   col += uSun * (pow(max(mu, 0.), 5.) * .16 * low + pow(max(mu, 0.), 48.) * .3 + pow(max(mu, 0.), 420.) * .8);
@@ -124,7 +125,7 @@ export class Sky {
       vertexShader: VERT, fragmentShader: FRAG, side: THREE.BackSide, depthWrite: false, depthTest: true, fog: false, toneMapped: false,
       uniforms: {
         uSunDir: { value: this.sunDir }, uSun: { value: new THREE.Color() }, uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uGround: { value: new THREE.Color() },
-        uCloud: { value: new THREE.Color() }, uFog: { value: new THREE.Color() }, uTime: { value: 0 }, uClouds: { value: 0 }, uStars: { value: 0 }, uWind: { value: 0 }, uDisc: { value: 1 },
+        uCloud: { value: new THREE.Color() }, uFog: { value: new THREE.Color() }, uTime: { value: 0 }, uClouds: { value: 0 }, uStars: { value: 0 }, uWind: { value: 0 }, uDisc: { value: 1 }, uLow: { value: 0 },
       },
     });
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(10, 48, 24), this.mat);
@@ -132,8 +133,8 @@ export class Sky {
     this.mesh.renderOrder = 100;
     scene.add(this.mesh, this.sun);
     this.sun.castShadow = true;
-    this.sun.shadow.bias = -0.00025;
-    this.sun.shadow.normalBias = 0.04;
+    this.sun.shadow.bias = -0.0001;
+    this.sun.shadow.normalBias = 0.015;
     this.pm = new THREE.PMREMGenerator(renderer);
     scene.fog = new THREE.FogExp2(0xffffff, 0.001);
   }
@@ -165,6 +166,7 @@ export class Sky {
     u.uClouds.value = l.clouds;
     u.uStars.value = l.stars;
     u.uWind.value = l.wind;
+    u.uLow.value = THREE.MathUtils.smoothstep(24 - l.elev, 0, 12);
     this.sun.color.set(l.sun);
     this.sun.intensity = l.sunI;
     const f = this.scene.fog as THREE.FogExp2;
