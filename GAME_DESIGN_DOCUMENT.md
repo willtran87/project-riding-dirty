@@ -1,5 +1,7 @@
 # Riding Dirty
 
+> Written for the original Godot version. The current game is described in the [README](README.md).
+
 ## Game Design Document
 
 **Status:** Early concept  

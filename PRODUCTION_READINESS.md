@@ -12,6 +12,8 @@ Current local package: `index.53d69952abbb.pck`, 5,552,496 bytes. The 109-probe/
 
 ## Historical V28 technical coverage
 
+
+> Written for the original Godot version. The current game is described in the [README](README.md).
 This is the release-evidence map for `0.3.8-racecraft-v28`. “Ready” means the implementation has a deterministic contract, a representative playable smoke, packaged-browser evidence, or a combination of those. It is a technical release-candidate status, not proof of taste-dependent qualities. There are no known critical release blockers; representative player validation remains required for explicitly subjective goals.
 
 | Goal | Release evidence | Status |

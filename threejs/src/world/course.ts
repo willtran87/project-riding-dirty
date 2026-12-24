@@ -324,7 +324,9 @@ export class Course {
   }
 
   /** Corner-limited target speed with braking and drive passes. */
-  speedProfile(pace: number, grip = 12.5, brake = 8.5, drive = 5.5, vmax = 27) {
+  speedProfile(pace: number, reverse = false, grip = 12.5, brake = 8.5, drive = 5.5, vmax = 27) {
+    // ridden backwards, the way out of a corner is the way in
+    if (reverse) [brake, drive] = [drive, brake];
     const n = this.n, v = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const a = this.idx(i - 5), b = this.idx(i + 5);

@@ -1,17 +1,18 @@
 import { formatTime, ordinal } from '../core/math';
 import { BIKES, buildSpec, DECALS, PALETTES, PARTS, SETUPS, SPONSORS, SPONSOR_RANKS, sponsorRank, type BikeModel } from '../data/career';
-import { EVENTS, findEvent, LESSON_EVENTS, rotating, type EventDef } from '../data/events';
-import { TRACKS } from '../data/tracks';
+import { CUSTOM_WEATHER, customChoices, customEvent, EVENTS, findEvent, fixCustom, LESSON_EVENTS, rotating, type CustomKind, type CustomRace, type EventDef } from '../data/events';
+import { TRACKS, type TrackId } from '../data/tracks';
 import type { App } from '../game/app';
 import { buy, lockReason, medalCount, nextEvent, recordFor, startTour, TOUR_REP, TOUR_ROUNDS } from '../game/career';
 import { ACTIONS, DEFAULT_BINDS, keyName, type Nav } from '../game/input';
-import { defaultSettings, type Settings } from '../game/save';
+import { readSave, type Backup, type Settings } from '../game/save';
 import type { WeatherId } from '../render/sky';
-import { clear, courseOf, h, money, profileStrip, trackMap } from './dom';
+import { angryIn } from '../sim/race';
+import { clear, courseOf, h, money, profileStrip, ridersOff, trackMap } from './dom';
 
 const WEATHER: Record<WeatherId, string> = { CLEAR: 'Clear', MIST: 'Morning mist', WIND: 'Windy', CLOUD: 'Overcast', DUSK: 'Dusk', SUNSET: 'Sunset', NIGHT: 'Under lights', RAIN: 'Rain', STORM: 'Storm' };
 const MEDAL = ['No medal', 'Bronze', 'Silver', 'Gold'];
-const FORMAT: Record<EventDef['format'], string> = { RACE: 'Race', PRACTICE: 'Practice', QUALIFY: 'Qualifying', HEAT: 'Heat race', LCQ: 'Qualifier', MAIN: 'Main event', ELIMINATION: 'Elimination', RIVAL: 'Head to head', ENDURANCE: 'Endurance', CLIMB: 'Time trial', LESSON: 'Lesson', FREESTYLE: 'Freestyle', SALVAGE: 'Search' };
+const FORMAT: Record<EventDef['format'], string> = { RACE: 'Race', PRACTICE: 'Practice', QUALIFY: 'Qualifying', HEAT: 'Heat race', LCQ: 'Qualifier', MAIN: 'Main event', ELIMINATION: 'Elimination', RIVAL: 'Head to head', ENDURANCE: 'Endurance', CLIMB: 'Time trial', LESSON: 'Lesson', TAKEDOWN: 'Grudge match', FREESTYLE: 'Freestyle', SALVAGE: 'Search' };
 
 type Tab = 'bikes' | 'parts' | 'setup' | 'look' | 'sponsors';
 
@@ -157,7 +158,7 @@ export class Screens {
         h('h1.wordmark', { 'aria-label': 'Riding Dirty' }, h('span', 'Riding'), h('span', 'Dirty')),
         this.btn([h('b', 'Ride'), h('span', ev.name)], () => void app.start(ev), { cls: 'go', first: true }),
         h('nav.menu',
-          this.btn('Events', () => this.events()), this.btn('Lessons', () => this.lessons()),
+          this.btn('Events', () => this.events()), this.btn('Custom race', () => this.custom()), this.btn('Lessons', () => this.lessons()),
           this.btn(tourEv ? `Tour, round ${t!.at + 1} of ${t!.rounds.length}` : 'Tour', () => this.tour()),
           this.btn('Garage', () => this.garage('bikes')), this.btn('Settings', () => this.settings(() => this.home())),
         ),
@@ -196,7 +197,45 @@ export class Screens {
     }))));
     if (app.paddock) app.paddock.panel = 0;
     this.show('split', () => this.home(), h('div.veil'), this.head('Events', () => this.home()), list, detail);
-    if (initial) pick(initial[0], initial[1]);
+    if (initial) {
+      pick(initial[0], initial[1]);
+      (initial[1] as HTMLElement).scrollIntoView({ block: 'nearest' });
+    }
+  }
+  /** The player's own race: choices on the left, what it comes to on the right. */
+  custom() {
+    const { app } = this, p = app.profile, back = () => this.home(), detail = h('section.detail'), body = h('div.list.build');
+    const KIND: Record<CustomKind, [string, string]> = { RACE: ['Race', 'First to the flag. With no rivals it is a time trial.'], ELIMINATION: ['Elimination', 'Whoever is last across the line each lap goes home. One lap for every rival.'], TAKEDOWN: ['Grudge match', 'Ninety seconds. Whoever kicks the most riders off wins.'] };
+    const draw = (focus?: string) => {
+      const c = p.custom, can = customChoices(c), y = body.scrollTop;
+      const row = <K extends keyof CustomRace>(label: string, k: K, opts: [CustomRace[K], string][], note?: string) => {
+        if (opts.length) body.append(h('div.opt', { role: 'group', 'aria-label': label }, h('div', h('b', label), note ? h('span', note) : null), h('div.chips', ...opts.map(([v, t]) => {
+          const b = this.btn(t, () => {
+            p.custom = fixCustom({ ...c, [k]: v });
+            app.save();
+            draw(`${k}/${v}`);
+          }, { cls: c[k] === v ? 'chip.sel' : 'chip' });
+          b.setAttribute('aria-pressed', String(c[k] === v));
+          b.dataset.at = `${k}/${v}`;
+          return b;
+        }))));
+      };
+      clear(body);
+      row('Track', 'track', (Object.keys(TRACKS) as TrackId[]).map((t) => [t, TRACKS[t].name]));
+      row('Kind', 'kind', can.kinds.map((k) => [k, KIND[k][0]]), KIND[c.kind][1]);
+      row('Direction', 'reverse', [[false, 'Normal'], [true, 'Backwards']]);
+      row('Laps', 'laps', can.laps.map((n) => [n, String(n)]));
+      row('Rivals', 'rivals', can.rivals.map((n) => [n, n ? String(n) : 'None']));
+      row('Weather', 'weather', [...CUSTOM_WEATHER, ...(can.changing ? (['CHANGING'] as const) : [])].map((w) => [w, w === 'CHANGING' ? 'Changes every lap' : WEATHER[w]]));
+      const e = customEvent(p.custom);
+      this.detail(detail, e, () => void app.start(e));
+      body.scrollTop = y;
+      if (focus) body.querySelector<HTMLElement>(`[data-at="${focus}"]`)?.focus({ preventScroll: true });
+    };
+    draw();
+    if (app.paddock) app.paddock.panel = 0;
+    this.show('split', back, h('div.veil'), this.head('Custom race', back), body, detail);
+    detail.querySelector<HTMLElement>('.primary')?.focus({ preventScroll: true });
   }
   lessons() {
     const { app } = this, p = app.profile, detail = h('section.detail'), rows: HTMLElement[] = [];
@@ -219,23 +258,27 @@ export class Screens {
   private goalText(e: EventDef): [string, string][] {
     const [g, s, b] = e.medals, f = (v: number) => (e.medalBy === 'place' ? ordinal(v) : e.medalBy === 'score' ? v.toLocaleString('en') : formatTime(v, 1));
     const word = (v: number) => (e.medalBy === 'place' && v > 1 ? `Top ${v}` : f(v));
-    return [['Gold', word(g)], ['Silver', word(s)], ['Bronze', word(b)]];
+    const all: [string, string][] = [['Gold', word(g)], ['Silver', word(s)], ['Bronze', word(b)]];
+    // small fields have fewer places to give medals for
+    return e.custom ? all.filter((_, i) => !i || e.medals[i] !== e.medals[i - 1]) : all;
   }
   private detail(box: HTMLElement, e: EventDef, go: () => void) {
     const p = this.app.profile, lock = lockReason(p, e), rec = recordFor(p, e), c = courseOf(e.track), L = e.lesson;
     const wx = Array.isArray(e.weather) ? e.weather : [e.weather];
     const km = L ? L.s1 - L.s0 : c.closed ? c.length * e.laps : c.finishS - c.startS;
     const facts: [string, string][] = [
-      ['Where', TRACKS[e.track].name], ['Distance', `${(km / 1000).toFixed(1)} km${c.closed && !L ? `, ${e.laps} lap${e.laps > 1 ? 's' : ''}` : ''}`], ['Field', e.rivals ? `${e.rivals + 1} riders` : 'Alone'],
-      ['Weather', wx.length > 1 ? 'Changes every lap' : WEATHER[wx[0]]], ['Prize', `${money(e.cash)}, ${e.repGain} rep`],
+      ['Where', TRACKS[e.track].name], e.duration ? ['Time', `${e.duration} seconds`] : ['Distance', `${(km / 1000).toFixed(1)} km${c.closed && !L ? `, ${e.laps} lap${e.laps > 1 ? 's' : ''}` : ''}`], ['Field', e.rivals ? `${e.rivals + 1} riders` : 'Alone'],
+      ['Weather', wx.length > 1 ? 'Changes every lap' : WEATHER[wx[0]]], ['Prize', e.custom ? money(e.cash) : `${money(e.cash)}, ${e.repGain} rep`],
     ];
-    if (rec?.best != null) facts.push(['Your best', e.medalBy === 'score' ? rec.best.toLocaleString('en') : `${formatTime(rec.best)}${e.medalBy === 'place' && rec.place ? `, ${ordinal(rec.place)}` : ''}`]);
+    const angry = angryIn(e, p.feuds);
+    if (angry.length) facts.push(['After you', angry.length > 3 ? `${angry.length} riders you kicked off` : angry.map((r) => r.name.split(' ')[1]).join(', ')]);
+    if (rec?.best != null) facts.push(['Your best', e.format === 'TAKEDOWN' ? ridersOff(rec.best) : e.medalBy === 'score' ? rec.best.toLocaleString('en') : `${formatTime(rec.best)}${e.medalBy === 'place' && rec.place ? `, ${ordinal(rec.place)}` : ''}`]);
     box.replaceChildren(
-      h('div.dhead', h('h2', e.name), this.medal(rec?.medal ?? 0, true)), h('p.blurb', e.blurb),
+      h('div.dhead', h('h2', e.name), e.custom ? null : this.medal(rec?.medal ?? 0, true)), ...(e.blurb ? [h('p.blurb', e.blurb)] : []),
       h('div.dmap', trackMap(e.track, 340, 200, L ? [L.s0, L.s1] : e.startAt ? [e.startAt, c.finishS] : undefined, e.reverse), L ? null : profileStrip(e.track, 340, 40, e.reverse)),
       h('dl.facts', ...facts.flatMap(([a, b]) => [h('dt', a), h('dd', b)])),
       h('div.goals', ...this.goalText(e).map(([a, b], i) => h('div', this.medal(3 - i), h('span', a), h('b', b)))),
-      h('p.tip', e.tip),
+      h('p.tip', e.tip), e.custom ? h('p', 'Custom races pay a little cash. Rep and medals come from the events.') : '',
       lock ? h('p.lock', lock) : this.btn(L ? 'Start lesson' : 'Ride', go, { cls: 'primary' }),
     );
   }
@@ -418,6 +461,16 @@ export class Screens {
       pick('Race your best run', 'ghost', yes, 'Shows a ghost and a live gap');
       pick('Speed in', 'units', [['KMH', 'km/h'], ['MPH', 'mph']]);
       pick('Riding tips', 'hints', yes);
+      const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, 'aria-label': 'Save file' }) as HTMLInputElement, here = () => this.settings(back, tab);
+      file.onchange = () => {
+        const f = file.files?.[0];
+        file.value = '';
+        if (f) void this.loadSave(f, here);
+      };
+      body.append(h('div.opt', h('div', h('b', 'Save file'), h('span', 'Progress is kept in this browser only. Keep a copy, or move it to another one')), h('div.chips', this.btn('Download save', () => {
+        app.exportSave();
+        this.toast('Save downloaded');
+      }, { cls: 'chip' }), this.btn('Load save', () => file.click(), { cls: 'chip' }), file)));
       body.append(h('div.opt', h('div', h('b', 'Erase progress'), h('span', 'Bikes, cash, medals and ghosts')), h('div.chips', this.btn('Erase everything', () => this.confirm('Erase all progress?', 'This deletes your bikes, cash, medals, records and settings from this browser. It cannot be undone.', 'Erase everything', () => app.eraseAll(), () => this.settings(back, tab)), { cls: 'chip.danger' }))));
     }
     if (tab === 'video') {
@@ -474,10 +527,22 @@ export class Screens {
     this.show('garage settings', back, h('div.shade'), this.head('Settings', back), h('div.tabs', { role: 'tablist' }, ...tabs.map((t) => t.el)), body);
     this.tabs = tabs;
     this.tabAt = names.findIndex(([id]) => id === tab);
-    void defaultSettings;
   }
-  private confirm(title: string, text: string, yes: string, go: () => void, no: () => void) {
-    this.show('solo', no, h('div.veil'), h('section.sheet.ask', { role: 'alertdialog', 'aria-label': title }, h('h2', title), h('p', text), h('div.acts', this.btn('Keep it', no, { cls: 'primary', first: true, back: true }), this.btn(yes, go, { cls: 'quiet.danger' }))));
+  /** Checks a save file, shows whose it is, and only then replaces anything. */
+  private async loadSave(f: File, no: () => void) {
+    const { app } = this, b: Backup | string = f.size > 3e7 ? 'That is not a Riding Dirty save file' : await f.text().then(readSave, () => 'That file could not be read');
+    if (typeof b === 'string') return this.toast(b);
+    this.toastEl.classList.remove('in');
+    const say = (p: Backup['profile']) => {
+      const n = medalCount(p), won = n.gold + n.silver + n.bronze;
+      return `${p.name}, number ${p.number}: ${money(p.cash)}, ${p.rep} rep, ${won} medal${won === 1 ? '' : 's'}`;
+    };
+    const when = b.saved ? ` from ${b.saved.toLocaleDateString('en', { day: 'numeric', month: 'long', year: 'numeric' })}` : '';
+    this.confirm('Load this save?', '', 'Replace my progress', () => this.toast(app.importSave(b) ? 'Save loaded' : 'This browser would not store that save. Nothing has changed'), no, 'Keep what I have');
+    this.root.querySelector('.ask p')?.replaceChildren(h('span.who', h('b', `In the file${when}`), say(b.profile)), h('span.who', h('b', 'Here now'), say(app.profile)), 'Loading replaces everything here, including settings. Download your own save first if you want to keep it.');
+  }
+  private confirm(title: string, text: string, yes: string, go: () => void, no: () => void, keep = 'Keep it') {
+    this.show('solo', no, h('div.veil'), h('section.sheet.ask', { role: 'alertdialog', 'aria-label': title }, h('h2', title), h('p', text), h('div.acts', this.btn(keep, no, { cls: 'primary', first: true, back: true }), this.btn(yes, go, { cls: 'quiet.danger' }))));
   }
 
   // ------------------------------------------------------------ pause
@@ -498,10 +563,10 @@ export class Screens {
   results() {
     const { app } = this, o = app.outcome!, ev = app.session!.race.opt.event, tour = app.inTour, tr = app.tourResult, L = ev.lesson;
     const main = ev.medalBy === 'place' ? ordinal(o.place) : ev.medalBy === 'score' ? (o.result ?? 0).toLocaleString('en') : o.result === null ? 'No time' : formatTime(o.result);
-    const sub = o.failed ? (L ? 'Not this time. Have another go.' : 'Did not finish') : ev.medalBy === 'place' ? `of ${o.of}${o.result !== null ? ` in ${formatTime(o.result)}` : ''}` : ev.medalBy === 'lap' ? 'Best lap' : ev.medalBy === 'score' ? 'Points' : 'Time';
-    const [g, s, b] = ev.medals, target = [b, s, g][o.medal], fmt = (v: number) => (ev.medalBy === 'place' ? (v === 1 ? 'a win' : `top ${v}`) : ev.medalBy === 'score' ? v.toLocaleString('en') : formatTime(v, 1));
+    const sub = o.failed ? (L ? 'Not this time. Have another go.' : 'Did not finish') : ev.format === 'TAKEDOWN' ? `of ${o.of}, ${ridersOff(o.result ?? 0)}` : ev.medalBy === 'place' ? `of ${o.of}${o.result !== null ? ` in ${formatTime(o.result)}` : ''}` : ev.medalBy === 'lap' ? 'Best lap' : ev.medalBy === 'score' ? 'Points' : 'Time';
+    const [g, s, b] = ev.medals, up = [b, s, g], target = up[o.medal], fmt = (v: number) => (ev.medalBy === 'place' ? (v === 1 ? 'a win' : `top ${v}`) : ev.medalBy === 'score' ? v.toLocaleString('en') : formatTime(v, 1));
     const stats: [string, string][] = [['Top speed', app.profile.settings.units === 'KMH' ? `${Math.round(o.topSpeed * 3.6)} km/h` : `${Math.round(o.topSpeed * 2.237)} mph`], ['Perfect landings', String(o.perfects)], ['Crashes', String(o.crashes)]];
-    if (o.knockoffs) stats.push(['Kicked off', String(o.knockoffs)]);
+    if (o.floored) stats.push(['Kicked off by others', o.floored === 1 ? 'Once' : `${o.floored} times`]);
     if (o.bestLap && ev.laps > 1) stats.unshift(['Best lap', formatTime(o.bestLap)]);
     const nextLesson = L ? LESSON_EVENTS[LESSON_EVENTS.findIndex((e) => e.id === ev.id) + 1] : undefined;
     const acts: HTMLElement[] = [];
@@ -509,6 +574,7 @@ export class Screens {
     else {
       const n = nextEvent(app.profile);
       if (L && nextLesson && !o.failed) acts.push(this.btn('Next lesson', () => void app.start(nextLesson), { cls: 'primary', first: true }), this.btn('Ride again', () => app.restart(), { cls: 'second' }));
+      else if (ev.custom) acts.push(this.btn('Ride again', () => app.restart(), { cls: 'primary', first: true }), this.btn('Change race', () => void app.toMenu(false, 0, () => this.custom()), { cls: 'second' }));
       else if (o.medal === 3 && !L && n.id !== ev.id) acts.push(this.btn(['Next: ', n.name], () => void app.start(n), { cls: 'primary', first: true }), this.btn('Ride again', () => app.restart(), { cls: 'second' }));
       else acts.push(this.btn('Ride again', () => app.restart(), { cls: 'primary', first: true }));
     }
@@ -518,18 +584,18 @@ export class Screens {
       void app.toMenu();
     }, { cls: 'second', back: true }));
     const lead = o.rows[0]?.time ?? null;
-    const table = tour ? h('div.board2', h('h2', tr?.done ? (tr.won ? 'You are the district champion' : 'Final standings') : 'Tour standings'), this.standings()) : o.of > 1 ? h('div.board2', h('h2', 'Finishing order'), h('ol.standings', ...o.rows.map((r) => h(`li${r.player ? '.me' : ''}${r.out ? '.dim' : ''}`, h('span', r.name), h('b', r.out ? 'Out' : r.time === null ? '' : r.place === 1 || lead === null ? formatTime(r.time, 1) : `+${(r.time - lead).toFixed(1)}`))))) : null;
+    const table = tour ? h('div.board2', h('h2', tr?.done ? (tr.won ? 'You are the district champion' : 'Final standings') : 'Tour standings'), this.standings()) : o.of > 1 && !L ? h('div.board2', h('h2', ev.format === 'TAKEDOWN' ? 'Riders kicked off' : 'Finishing order'), h('ol.standings', ...o.rows.map((r) => h(`li${r.player ? '.me' : ''}${r.out ? '.dim' : ''}`, h('span', r.name), h('b', ev.format === 'TAKEDOWN' ? r.downs : r.out ? 'Out' : r.time === null ? '' : r.place === 1 || lead === null ? formatTime(r.time, 1) : `+${(r.time - lead).toFixed(1)}`))))) : null;
     this.show('results', null, h('div.veil'),
       h('section.score',
         h('div.big', h('div.bigno', h('b', main), h('span', sub)), this.medal(o.medal, true)),
         h('p.evname', ev.name, o.newBest && o.prevBest !== null ? h('em', 'New best') : null),
-        !o.failed && o.medal < 3 ? h('p.next', `${MEDAL[o.medal + 1]} needs ${fmt(target)}`) : null,
+        !o.failed && o.medal < 3 ? h('p.next', `${MEDAL[up.lastIndexOf(target) + 1]} needs ${fmt(target)}`) : null,
         ...o.notes.map((n) => h('p.newnote', n)), tr?.won ? h('p.newnote', `Title bonus ${money(tr.prize)}`) : null,
-        o.lines.length ? h('table.pay', h('tbody', ...o.lines.map((l) => h('tr', h('td', l.label), h('td', l.cash ? money(l.cash) : ''), h('td', l.rep ? `${l.rep} rep` : ''))), h('tr.sum', h('td', 'Total'), h('td', money(o.cash)), h('td', `${o.rep} rep`)))) : null,
+        o.lines.length ? h('table.pay', h('tbody', ...o.lines.map((l) => h('tr', h('td', l.label), h('td', l.cash ? money(l.cash) : ''), h('td', l.rep ? `${l.rep} rep` : ''))), h('tr.sum', h('td', 'Total'), h('td', money(o.cash)), h('td', o.rep ? `${o.rep} rep` : '')))) : null,
         h('dl.facts', ...stats.flatMap(([a, c]) => [h('dt', a), h('dd', c)])),
         h('div.acts', ...acts)),
       table);
-    this.onBack = () => void app.toMenu();
+    this.onBack = () => void app.toMenu(false, 0, ev.custom && !tour ? () => this.custom() : undefined);
   }
 
   // ------------------------------------------------------------ replay and photo
