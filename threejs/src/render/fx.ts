@@ -100,6 +100,13 @@ class Pool {
     this.wrote++;
     this.next = (this.next + 1) % this.n;
   }
+  /** Everything in the air is gone. */
+  clear() {
+    const p = this.at[0].array as Float32Array;
+    for (let i = 0; i < this.n; i++) p[i * 4 + 3] = -1e3;
+    this.from = 0;
+    this.wrote = this.n;
+  }
   flush() {
     if (this.from < 0) return;
     for (const a of this.at) {
@@ -252,6 +259,13 @@ export class Fx {
     this.marks = new Marks(6000);
     this.rain = new Rain(Math.round(5200 * Math.max(0.35, density)));
     this.group.add(this.marks.mesh, this.dust.mesh, this.clods.mesh, this.rain.mesh);
+  }
+
+  /** Dust, dirt and tyre marks. */
+  clear() {
+    this.dust.clear();
+    this.clods.clear();
+    this.marks.clear();
   }
 
   setLight(sun: THREE.Color, sunI: number, amb: THREE.Color, ambI: number, fog: THREE.FogExp2, rain: number) {

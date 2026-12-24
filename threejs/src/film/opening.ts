@@ -133,10 +133,10 @@ export class Opening {
     if (a.card) this.ui.line(a.card, true);
     if (!first) {
       if (a.track !== this.world.id) await this.place(a);
-      // one painter at a time, or the words stutter
+      // one painter at a time, or the words stutter. Not one a frame: a still, half-hidden page may only get one a second.
       for (const id of new Set(a.shots.flatMap((s) => this.reel[s.take].cast))) if (!this.host.riders.has(id)) {
         this.view(id);
-        await this.wait(0);
+        await new Promise((r) => setTimeout(r, 12));
         if (this.over) return;
       }
       if (!this.over) this.warmUp(a);
@@ -260,7 +260,7 @@ export class Opening {
       stage.scene.add(v.root);
       return v;
     });
-    stage.fx.marks.clear();
+    stage.fx.clear();
     // run the last second before the cut, so bodies have settled and dust is already hanging
     const at = clamp(k.mark + startOf(s), 0, lengthOf(k)), n = 24, from = Math.max(0, at - 1);
     const now = stage.time;

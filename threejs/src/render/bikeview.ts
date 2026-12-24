@@ -6,9 +6,13 @@ import { pickLod, SLOTS, type Assets, type Part, type Slot } from './assets';
 import { GLOBALS } from './chunks';
 import { gearDetail, gearTexture } from './gear';
 import { liveryTexture, paletteFor, PRINTED, type Livery } from './livery';
+import { Ragdoll } from './ragdoll';
+import { aim, ARM, LEG, REST, type BoneName, type Limb } from './skeleton';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
-const t1 = V(), t2 = V(), t3 = V(), t4 = V(), q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), e1 = new THREE.Euler(), m1 = new THREE.Matrix4(), m2 = new THREE.Matrix4();
+const t1 = V(), t2 = V(), t4 = V(), q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), e1 = new THREE.Euler();
+/** The parts of a fallen bike that reach the ground: tyres, bar ends, tail. */
+const CORNERS = [V(0, 0.02, -0.74), V(0, 0.02, 0.74), V(0, 0.36, -1.08), V(0, 0.36, 1.06), V(0.38, 1.1, -0.3), V(-0.38, 1.1, -0.3), V(0, 0.92, 0.95), V(0, 0.9, 0.2)];
 const AXLE_F = V(0, 0.352, -0.74), PIVOT = V(0, 0.405, 0.13);
 
 interface Paint {
@@ -73,35 +77,6 @@ export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean, bike
   return { m, u, map };
 }
 
-/** Rotation taking the rest basis (dir, pole) to a new one. */
-function aim(out: THREE.Quaternion, r0: THREE.Vector3, p0: THREE.Vector3, r: THREE.Vector3, p: THREE.Vector3) {
-  const basis = (m: THREE.Matrix4, d: THREE.Vector3, w: THREE.Vector3) => {
-    t1.copy(d).normalize();
-    t2.copy(w).addScaledVector(t1, -w.dot(t1)).normalize();
-    t3.crossVectors(t1, t2);
-    return m.makeBasis(t1, t2, t3);
-  };
-  basis(m1, r0, p0).transpose();
-  basis(m2, r, p).multiply(m1);
-  return out.setFromRotationMatrix(m2);
-}
-
-interface Limb {
-  root: THREE.Vector3;
-  a: number;
-  b: number;
-  dir0: THREE.Vector3;
-  pole0: THREE.Vector3;
-}
-const REST = {
-  hips: V(0, 0.95, 0), spine: V(0, 1.08, 0), chest: V(0, 1.26, 0), head: V(0, 1.5, 0),
-  shoulder: V(0.19, 1.42, 0), hip: V(0.1, 0.92, 0),
-};
-const ARM: Limb[] = [1, -1].map((s) => ({ root: V(0.19 * s, 1.42, 0), a: 0.27, b: 0.25, dir0: V(s, 0, 0), pole0: V(0, 0, 1) }));
-const LEG: Limb[] = [1, -1].map((s) => ({ root: V(0.1 * s, 0.92, 0), a: 0.42, b: 0.4, dir0: V(0, -1, 0), pole0: V(0, 0, -1) }));
-const BONE = ['hips', 'spine', 'chest', 'head', 'upperArmR', 'foreArmR', 'handR', 'upperArmL', 'foreArmL', 'handL', 'thighR', 'shinR', 'footR', 'thighL', 'shinL', 'footL'] as const;
-type BoneName = (typeof BONE)[number];
-
 /** Everything the rider pose is built from; blended toward each frame. */
 interface Body {
   hx: number; hy: number; hz: number;
@@ -141,6 +116,9 @@ export class BikeView {
   private bob = 0; private bobV = 0; private sway = 0; private surge = 0; private pvy = 0; private pvt = 0; private squash = 0;
   private time = Math.random() * 10;
   private rag: Ragdoll | null = null;
+  /** How far into the crash the last frame was. */
+  private fell = 0;
+  private topple = 0;
   /** How far a boot is stretched out sideways, + right. */
   private boot = 0;
   mood: Mood = 'ride';
@@ -224,23 +202,38 @@ export class BikeView {
   }
 
   /** Chassis transform from the simulated centre of mass. */
-  private place(p: Pose) {
-    e1.set(p[P.PITCH], p[P.YAW], -p[P.ROLL], 'YXZ');
+  private place(p: Pose, ground?: (x: number, z: number) => number) {
+    const down = smooth(0, 0.3, p[P.CRASH]), roll = lerp(p[P.ROLL], clamp(p[P.ROLL], -1.25, 1.25), down) + this.topple;
+    e1.set(p[P.PITCH], p[P.YAW], -roll, 'YXZ');
     this.root.quaternion.setFromEuler(e1);
     this.root.position.set(p[P.X], p[P.Y], p[P.Z]);
     // lean about the tyre contact line rather than the engine
     t1.set(0, -COM_H, 0).applyQuaternion(q1.setFromEuler(e1.set(p[P.PITCH], p[P.YAW], 0, 'YXZ')));
-    const g = p[P.AIR] > 0.05 ? smooth(0.05, 0.4, p[P.AIR]) : 0;
+    const g = Math.max(down, p[P.AIR] > 0.05 ? smooth(0.05, 0.4, p[P.AIR]) : 0);
     t2.set(0, -COM_H, 0).applyQuaternion(this.root.quaternion);
     this.root.position.add(t1.lerp(t2, g));
+    if (!down || !ground) return;
+    // on its side it rests on whatever touches first
+    const { root } = this;
+    root.position.y -= 0.12 * down * Math.sin(roll) ** 2;
+    let deep = 0;
+    for (const c of CORNERS) {
+      t1.copy(c).applyQuaternion(root.quaternion).add(root.position);
+      deep = Math.max(deep, ground(t1.x, t1.z) - t1.y);
+    }
+    root.position.y += deep * smooth(0, 0.12, p[P.CRASH]);
   }
 
   update(p: Pose, dt: number, camDist = 0, ground?: (x: number, z: number) => number) {
     this.time += dt;
     this.lod = camDist > this.lodDist ? 1 : 0;
-    this.place(p);
+    // with nobody on it, a bike in the air leans further over until the ground takes it, and its bars flap
+    const fell = p[P.CRASH], high = fell > 0 && ground ? p[P.Y] - ground(p[P.X], p[P.Z]) > 0.45 : false;
+    this.topple = fell > 0 ? (high ? clamp(this.topple + (p[P.ROLL] >= 0 ? 1.1 : -1.1) * dt, -0.7, 0.7) : damp(this.topple, 0, 6, dt)) : 0;
+    const flap = fell > 0 ? Math.sin(fell * 11) * 0.4 * Math.exp(-fell * 1.8) : 0;
+    this.place(p, ground);
     const cF = p[P.CF] - SAG, cR = p[P.CR] - SAG;
-    this.steerG.quaternion.copy(this.rake).multiply(q1.setFromAxisAngle(t1.set(0, 1, 0), -p[P.STEER] * lerp(0.52, 0.14, sat(p[P.VT] / 18)) - clamp(p[P.VL] * 0.05, -0.35, 0.35) * p[P.SLIDE]));
+    this.steerG.quaternion.copy(this.rake).multiply(q1.setFromAxisAngle(t1.set(0, 1, 0), -p[P.STEER] * lerp(0.52, 0.14, sat(p[P.VT] / 18)) - clamp(p[P.VL] * 0.05, -0.35, 0.35) * p[P.SLIDE] + flap));
     this.fork.position.copy(this.forkRest);
     this.fork.position.y += cF / 0.89;
     this.swing.rotation.x = -Math.asin(clamp(cR / 0.62, -0.5, 0.6));
@@ -251,8 +244,16 @@ export class BikeView {
     this.root.updateMatrixWorld(true);
 
     if (p[P.CRASH] > 0) {
-      if (!this.rag) this.rag = new Ragdoll(this, p);
-      this.rag.step(Math.min(dt, 1 / 30), ground);
+      // a replay can jump to another moment, or another fall
+      if (this.rag && (fell < this.fell || fell > this.fell + dt + 0.3)) {
+        this.rag = null;
+        this.cur = body();
+        this.pose(p, 0);
+      }
+      this.fell = fell;
+      // the bike is already where this frame ends, so the fall starts from there
+      if (this.rag) this.rag.step(Math.min(dt, 0.1), this, p, ground);
+      else this.rag = new Ragdoll(this, p);
       this.rag.apply(this);
       return;
     }
@@ -408,7 +409,7 @@ export class BikeView {
 
   /** Set while the camera sits where the rider's head is. */
   hideHead = false;
-  private setBone(n: BoneName, pos: THREE.Vector3, q: THREE.Quaternion) {
+  setBone(n: BoneName, pos: THREE.Vector3, q: THREE.Quaternion) {
     const b = this.bones[n];
     b.position.copy(pos);
     b.quaternion.copy(q);
@@ -482,23 +483,13 @@ export class BikeView {
   boneWorld(n: BoneName, out: THREE.Vector3) {
     return out.copy(this.bones[n].position).applyMatrix4(this.root.matrixWorld);
   }
-  limbAim(l: 'ARM' | 'LEG', i: number, upper: BoneName, lower: BoneName, end: BoneName, a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) {
-    const R = (l === 'ARM' ? ARM : LEG)[i], u = V().subVectors(b, a), w = V().subVectors(c, b);
-    const n = V().subVectors(b, V().addVectors(a, c).multiplyScalar(0.5));
-    if (n.lengthSq() < 1e-4) n.set(0, 0, l === 'ARM' ? 1 : -1);
-    this.setBone(upper, a, aim(q1, R.dir0, R.pole0, u, n));
-    const q = aim(q2, R.dir0, R.pole0, w, n).clone();
-    this.setBone(lower, b, q);
-    this.setBone(end, c, q);
+  /** The rider, while they are off the bike. */
+  get fallen() {
+    return this.rag;
   }
-  torso(h: THREE.Vector3, c: THREE.Vector3, hd: THREE.Vector3, side: THREE.Vector3) {
-    const up = V().subVectors(c, h), z = V().crossVectors(side, up).normalize();
-    const q = aim(q1, V(0, 1, 0), V(0, 0, 1), up, z).clone();
-    this.setBone('hips', h, q);
-    this.setBone('spine', V().lerpVectors(h, c, 0.42), q);
-    this.setBone('chest', c, q);
-    const nk = V(0, 0.24, 0).applyQuaternion(q).add(c);
-    this.setBone('head', nk, aim(q1, V(0, 1, 0), V(0, 0, 1), V().subVectors(hd, nk), z));
+  /** Is the hand on that side, + right, on its grip? */
+  holding(side: number) {
+    return (side > 0 ? this.cur.gr : this.cur.gl) > 0.5;
   }
 
   dispose() {
@@ -507,85 +498,5 @@ export class BikeView {
     this.gear.m.dispose();
     this.gear.map.dispose();
     this.rider.skeleton.dispose();
-  }
-}
-
-/** Verlet tumble for crashes. Works in world space, writes back in chassis space. */
-class Ragdoll {
-  private readonly p: THREE.Vector3[] = [];
-  private readonly o: THREE.Vector3[] = [];
-  private readonly links: [number, number, number, number][] = [];
-  private acc = 0;
-  private static readonly SRC: BoneName[] = ['hips', 'chest', 'head', 'upperArmR', 'foreArmR', 'handR', 'upperArmL', 'foreArmL', 'handL', 'thighR', 'shinR', 'footR', 'thighL', 'shinL', 'footL'];
-
-  constructor(v: BikeView, pose: Pose) {
-    const fwd = V(-Math.sin(pose[P.YAW]), 0, -Math.cos(pose[P.YAW]));
-    const vel = V().copy(fwd).multiplyScalar(Math.max(4, pose[P.VT]) * 0.86);
-    vel.y = Math.max(pose[P.VY], 0) + 3.4;
-    // go the way they were shoved
-    const side = clamp(pose[P.VL], -6, 6) * 0.75;
-    vel.x += Math.cos(pose[P.YAW]) * side;
-    vel.z -= Math.sin(pose[P.YAW]) * side;
-    const r = () => (Math.random() - 0.5) * 3.2;
-    Ragdoll.SRC.forEach((n, i) => {
-      const w = v.boneWorld(n, V());
-      if (n === 'head') w.y += 0.18;
-      this.p[i] = w;
-      const e = V(r(), r() * 0.6, r()).add(vel);
-      if (i <= 2) e.addScaledVector(fwd, i * 1.3);
-      this.o[i] = w.clone().addScaledVector(e, -1 / 60);
-    });
-    const link = (a: number, b: number, len: number, k = 1) => this.links.push([a, b, len, k]);
-    link(0, 1, 0.31); link(1, 2, 0.42); link(0, 2, 0.7, 0.4);
-    link(1, 3, 0.25); link(1, 6, 0.25); link(3, 6, 0.38); link(0, 3, 0.5); link(0, 6, 0.5);
-    link(3, 4, 0.27); link(4, 5, 0.25); link(6, 7, 0.27); link(7, 8, 0.25);
-    link(0, 9, 0.105); link(0, 12, 0.105); link(9, 12, 0.2); link(1, 9, 0.36); link(1, 12, 0.36);
-    link(9, 10, 0.42); link(10, 11, 0.4); link(12, 13, 0.42); link(13, 14, 0.4);
-    link(2, 3, 0.4, 0.3); link(2, 6, 0.4, 0.3); link(10, 13, 0.32, 0.05); link(5, 8, 0.7, 0.02);
-  }
-
-  step(dt: number, ground?: (x: number, z: number) => number) {
-    this.acc += dt;
-    const h = 1 / 60;
-    while (this.acc >= h) {
-      this.acc -= h;
-      for (let i = 0; i < this.p.length; i++) {
-        const p = this.p[i], o = this.o[i];
-        t1.subVectors(p, o).multiplyScalar(0.994);
-        o.copy(p);
-        p.add(t1);
-        p.y -= 13 * h * h;
-      }
-      for (let it = 0; it < 7; it++) {
-        for (const [a, b, len, k] of this.links) {
-          t1.subVectors(this.p[b], this.p[a]);
-          const d = t1.length() || 1e-3;
-          if (k < 0.1 && d > len) continue;
-          t1.multiplyScalar(((d - len) / d) * 0.5 * k);
-          this.p[a].add(t1);
-          this.p[b].sub(t1);
-        }
-        if (ground) for (let i = 0; i < this.p.length; i++) {
-          const p = this.p[i], g = ground(p.x, p.z) + (i < 2 ? 0.15 : i === 2 ? 0.16 : 0.07);
-          if (p.y < g) {
-            p.y = g;
-            const o = this.o[i];
-            o.x += (p.x - o.x) * 0.1;
-            o.z += (p.z - o.z) * 0.1;
-            o.y = Math.min(o.y, p.y + (o.y - p.y) * 0.4);
-          }
-        }
-      }
-    }
-  }
-
-  apply(v: BikeView) {
-    const inv = m1.copy(v.root.matrixWorld).invert().clone();
-    const L = this.p.map((q) => q.clone().applyMatrix4(inv));
-    v.torso(L[0], L[1], L[2], V().subVectors(L[3], L[6]).normalize());
-    v.limbAim('ARM', 0, 'upperArmR', 'foreArmR', 'handR', L[3], L[4], L[5]);
-    v.limbAim('ARM', 1, 'upperArmL', 'foreArmL', 'handL', L[6], L[7], L[8]);
-    v.limbAim('LEG', 0, 'thighR', 'shinR', 'footR', L[9], L[10], L[11]);
-    v.limbAim('LEG', 1, 'thighL', 'shinL', 'footL', L[12], L[13], L[14]);
   }
 }

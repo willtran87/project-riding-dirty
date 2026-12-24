@@ -298,7 +298,7 @@ export class Session {
       cam.updateProjectionMatrix();
       return;
     }
-    this.rig.follow(p, dt, terrain, course, head);
+    this.rig.follow(p, dt, terrain, course, head, this.views[0].fallen?.middle ?? null);
     const intro = race.dropAt - 1.3;
     if (st.motion && race.state === 'GATE' && race.clock < intro && this.rig.mode !== 'HELMET') {
       // walk down the gate, then settle in behind
@@ -473,7 +473,7 @@ export class Session {
       v.dirt = lerp(0.06, this.muck![i], this.t / this.rec.duration);
     });
     this.rig.lookBack = false;
-    this.rig.follow(f, dt * Math.max(k, 0.001), this.world.terrain, this.world.course, head);
+    this.rig.follow(f, dt * Math.max(k, 0.001), this.world.terrain, this.world.course, head, this.views[this.focus].fallen?.middle ?? null);
     this.draw(dt, dt * k);
     if (k > 0) this.sound(dt);
   }

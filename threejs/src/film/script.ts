@@ -71,14 +71,14 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    id: 'rivals', track: 'MESA', look: SUNSET, card: 'Learn their names.', hold: 6, shots: [
+    id: 'rivals', track: 'MESA', look: SUNSET, hold: 3, shots: [
       { beats: 8, take: 'pack', from: -0.35, rate: [[0, 1], [1, 0.42], [8, 0.42]], cam: trackside(0, { s: 146, d: -2, h: 0.7, fov: 40 }), hand: 0.3 },
       { beats: 4, take: 'rook', from: 0, rate: [[0, 1], [1.5, 1], [1.8, 0], [4, 0]], cam: around(0, { turn: [2.5, 2.2], pitch: 0.06, dist: [4.4, 3.6], fov: 38, y: 0.15 }), plate: { id: 'ROOK', from: 1.5 } },
       { beats: 4, take: 'gate', who: 3, from: 1.5, rate: [[0, 1], [1.5, 1], [1.8, 0], [4, 0]], cam: around(3, { turn: [2.8, 3.05], pitch: 0.04, dist: [4.6, 3.3], fov: 38, y: 0.15 }), plate: { id: 'NOVA', from: 1.5 } },
       { beats: 4, take: 'brick', from: 0.1, rate: [[0, 1], [1.5, 1], [1.8, 0], [4, 0]], cam: around(0, { turn: [2.0, 1.75], pitch: -0.14, dist: [4.6, 3.8], fov: 40 }), plate: { id: 'BRICK', from: 1.5 } },
       { beats: 4, take: 'foul', who: 10, from: -2, rate: [[0, 1], [1.5, 1], [1.8, 0], [4, 0]], cam: around(10, { turn: [3.3, 3.55], pitch: 0.06, dist: [4.2, 3.3], fov: 38, x: [-0.4, -0.9], y: 0.15 }), plate: { id: 'TANK', from: 1.5 } },
       { beats: 6, take: 'foul', from: -4.4, cam: around(0, { turn: [0.5, 0.2], pitch: 0.2, dist: 5, fov: 56, z: 3 }), hand: 0.6, line: { text: 'They won’t ride clean.', from: 1, to: 6 } },
-      { beats: 10, take: 'foul', hit: 4, rate: [[0, 1], [1, 0.3], [6, 0.24], [10, 0.4]], cam: around(0, { turn: [2.6, 2.1], pitch: 0.02, dist: [5.6, 6.6], fov: 46, y: [0.3, 1.4] }), hand: 0.2 },
+      { beats: 10, take: 'foul', hit: 4, rate: [[0, 1], [1, 0.3], [6, 0.24], [10, 0.4]], cam: around(0, { turn: [3.0, 3.3], pitch: 0.04, dist: [5.4, 6.4], fov: 46, y: [0.3, -0.5], x: [0, -1.1] }), hand: 0.2 },
     ],
   },
   {
@@ -90,8 +90,8 @@ export const ACTS: Act[] = [
       { beats: 4, take: 'gate', hit: 2, cam: trackside(0, { s: 46, d: 0, h: 0.45, fov: 40 }), hand: 0.4 },
       { beats: 6, take: 'gate', from: 1.2, cam: around(0, { turn: 0.15, pitch: 0.14, dist: 4.4, fov: 66, z: 3 }), ear: 0.8, blur: 0.5 },
       { beats: 6, take: 'payback', from: -3.6, cam: around(0, { turn: [2.9, 2.5], pitch: 0.07, dist: 5, fov: 40 }), hand: 0.6 },
-      { beats: 6, take: 'payback', hit: 4, rate: [[0, 1], [1, 0.3], [6, 0.3]], cam: around(0, { turn: [2.5, 2.3], pitch: -0.02, dist: [5.4, 7], fov: 46, x: -0.7, y: [0, 1.5] }), hand: 0.2 },
-      { beats: 12, take: 'payback', from: 0.42, rate: [[0, 0.3], [0.5, 0.012], [12, 0.012]], cam: around(0, { turn: [2.8, 2.66], pitch: -0.05, dist: [6.8, 7.4], fov: 40, x: 1.1, y: 1.1 }), hand: 0.1, title: 0, fade: { from: 0, to: 0.5, a: 1, b: 0.62 } },
+      { beats: 6, take: 'payback', hit: 4, rate: [[0, 1], [1, 0.3], [4, 0.3], [4.4, 0.13], [6, 0.13]], cam: around(0, { turn: [0.08, -0.12], pitch: [0.1, 0.05], dist: [4.5, 4.7], fov: 44, x: -0.7, y: [0.4, 0.5] }), hand: 0.2 },
+      { beats: 12, take: 'payback', from: 0.16, rate: [[0, 0.1], [0.5, 0.008], [12, 0.008]], cam: around(0, { turn: [3.05, 2.97], pitch: -0.05, dist: [6.5, 7], fov: 40, x: 0.72, y: 0.75 }), hand: 0.1, title: 0, fade: { from: 0, to: 0.5, a: 1, b: 0.62 } },
     ],
   },
 ];
