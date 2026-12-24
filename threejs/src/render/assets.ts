@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GLOBALS } from './chunks';
 import { layerOf, loadSurfaces } from './surface';
 import { fetchModel, restoreScene } from './unpack';
@@ -12,9 +13,14 @@ export const SLOTS = [
 export type Slot = (typeof SLOTS)[number];
 
 export interface Part {
-  geo: THREE.BufferGeometry;
   position: THREE.Vector3;
   quaternion: THREE.Quaternion;
+}
+/** The pieces of the bike that move on their own. Each is one bone of the bike's mesh, in this order. */
+export const BIKE_PARTS = ['chassis', 'steer', 'forkLower', 'wheelF', 'swingarm', 'wheelR'] as const;
+export interface BikeAsset {
+  geo: THREE.BufferGeometry;
+  rest: Record<(typeof BIKE_PARTS)[number], Part>;
 }
 export interface RiderAsset {
   geo: THREE.BufferGeometry;
@@ -112,6 +118,21 @@ export function joinLod(hi: THREE.BufferGeometry, lo: THREE.BufferGeometry) {
 }
 export const pickLod = (g: THREE.BufferGeometry, l: number) => (l ? g.setDrawRange(g.userData.lod[0], g.userData.lod[1]) : g.setDrawRange(0, g.userData.lod[0]));
 
+/** Join pieces into one mesh. Every piece keeps its own coordinates and hangs from the bone with its number. */
+function joinParts(geos: THREE.BufferGeometry[]) {
+  const g = mergeGeometries(geos), n = attr(g, 'position')!.count, si = new Uint8Array(n * 4), sw = new Float32Array(n * 4);
+  let v = 0;
+  geos.forEach((p, i) => {
+    for (const end = v + attr(p, 'position')!.count; v < end; v++) {
+      si[v * 4] = i;
+      sw[v * 4] = 1;
+    }
+  });
+  g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
+  g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+  return g;
+}
+
 function collect(root: THREE.Object3D) {
   const prims: { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }[] = [];
   root.traverse((o) => {
@@ -142,7 +163,7 @@ function unmirror(src: THREE.BufferGeometry) {
 }
 
 export class Assets {
-  bike!: Record<string, Part>;
+  bike!: BikeAsset;
   rider!: RiderAsset;
   props: Record<string, PropAsset> = {};
   nature: Record<string, { leaf: THREE.BufferGeometry | null; solid: THREE.BufferGeometry | null }> = {};
@@ -161,9 +182,8 @@ export class Assets {
       loadSurfaces(import.meta.env.BASE_URL + 'textures/surface.webp').then(tick),
     ] as [...Promise<any>[], Promise<THREE.Texture>, Promise<THREE.DataArrayTexture>]);
     GLOBALS.uSurf.value = surfaces;
-    this.bike = this.parts(bike.scene);
-    const lite = this.parts(bikeLod.scene);
-    for (const n of Object.keys(this.bike)) this.bike[n].geo = joinLod(this.bike[n].geo, (lite[n] ?? this.bike[n]).geo);
+    const full = this.parts(bike.scene), lite = this.parts(bikeLod.scene);
+    this.bike = { geo: joinLod(joinParts(BIKE_PARTS.map((n) => full[n].geo)), joinParts(BIKE_PARTS.map((n) => (lite[n] ?? full[n]).geo))), rest: full as BikeAsset['rest'] };
     this.rider = this.skin(rider.scene);
     this.rider.geo = joinLod(this.rider.geo, this.skin(riderLod.scene).geo);
     for (const kit of [props, buildings, machines, people]) for (const o of [...kit.scene.children]) this.prop(o);
@@ -187,7 +207,7 @@ export class Assets {
   }
 
   private parts(scene: THREE.Object3D) {
-    const out: Record<string, Part> = {};
+    const out: Record<string, Part & { geo: THREE.BufferGeometry }> = {};
     scene.updateMatrixWorld(true);
     const plate = SLOTS.indexOf('plate');
     for (const o of scene.children) out[o.name] = { geo: mergePrims(collect(o), slotChannel), position: o.position.clone(), quaternion: o.quaternion.clone() };

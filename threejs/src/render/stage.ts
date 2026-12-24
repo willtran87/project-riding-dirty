@@ -13,6 +13,7 @@ import { Post, QUALITY, type Quality, type QualityId } from './post';
 import { Props } from './props';
 import { mixLook, Sky, type Look } from './sky';
 import { standIns } from './standins';
+import { RIDER_LAYER } from './sunshadow';
 import { waterMaterial } from './water';
 
 const DUST: Record<TrackId, number> = { QUARRY: 0xb08455, PINE: 0x7a5c40, MESA: 0xc4743f };
@@ -38,8 +39,8 @@ export class WorldView {
     GLOBALS.uDust.value.copy(this.dirt).multiplyScalar(0.85);
     this.ground = new Ground(world.terrain, stage.tex);
     this.ground.lodScale = q.lod;
-    this.flora = new Flora(stage.assets, world.scenery, { a2c: q.msaa > 0, range: q.range, grass: q.grass, shadowFar: q.shadowFar });
-    this.props = new Props(stage.assets, world.scenery, q.crowd, q.lod);
+    this.flora = new Flora(stage.assets, world.scenery, { a2c: q.msaa > 0, range: q.range, grass: q.grass, shadowFar: q.shadowFar, shadowMin: q.shadowMin });
+    this.props = new Props(stage.assets, world.scenery, q.crowd, q.lod, q.shadowMin);
     this.props.lamp.value = look.lamps * 9;
     this.root.add(this.ground.group, this.flora.group, this.props.group);
     this.makeWater(stage.tex);
@@ -161,6 +162,7 @@ export class Stage {
   /** `pick` chooses the preset once the graphics hardware is known. */
   constructor(readonly canvas: HTMLCanvasElement, pick: (gpu: string) => QualityId) {
     patchChunks();
+    this.camera.layers.enable(RIDER_LAYER);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: false });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -180,7 +182,7 @@ export class Stage {
     this.setQuality(this.qualityId, true);
     // nothing draws until `warm`, so the effects and sky can go on compiling while the scene is built
     this.effects = Promise.all([this.effects, precompile(this.renderer, [this.sky.mat], this.post.composer.inputBuffer)]);
-    const bake = bakeGround(this.renderer, this.quality.shadow > 1024 ? 1024 : 512);
+    const bake = bakeGround(this.renderer, this.quality.shadow >= 2048 ? 1024 : 512);
     const models = this.assets.load(progress);
     this.sky.prime();
     this.effects = Promise.all([this.effects, this.warmStandIns()]).then(() => this.rehearse());
@@ -192,7 +194,7 @@ export class Stage {
     if (id === this.qualityId && !force) return;
     this.qualityId = id;
     this.quality = QUALITY[id];
-    this.sky.setShadow(this.quality.shadow, this.quality.shadowFar);
+    this.sky.setShadow(this.quality.shadow, this.quality.shadowFar, this.quality.shadowMaps);
     this.post?.dispose();
     this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.setSize(innerWidth, innerHeight, false);
@@ -294,7 +296,7 @@ export class Stage {
     this.time += dt;
     GLOBALS.uTime.value = this.time;
     this.camera.updateMatrixWorld();
-    this.sky.update(this.time);
+    this.sky.update(this.time, this.camera);
     if (this.view) {
       this.view.ground.update(this.camera.position);
       this.view.flora.update(this.camera);
