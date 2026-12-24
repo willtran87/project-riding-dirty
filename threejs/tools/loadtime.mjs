@@ -18,7 +18,7 @@ async function visit(name, races) {
   const show = async (n, ms) => console.log(`${n}: ${ms} ms | ` + (await p.evaluate(() => window.__t.splice(0))).map(([k, v]) => `${k} ${v}`).join(', '));
   await start();
   let t = Date.now();
-  await p.goto(process.env.PLAY_URL ?? 'http://localhost:5178/', { waitUntil: 'commit' });
+  await p.goto(process.env.PLAY_URL ?? 'http://localhost:5178/?menu', { waitUntil: 'commit' });
   await p.waitForFunction(() => window.app?.state === 'MENU', null, { timeout: 90000, polling: 50 });
   await show(name, Date.now() - t);
   if (prof) await top(name);

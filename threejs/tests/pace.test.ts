@@ -51,6 +51,22 @@ describe('resolution scaling', () => {
       expect(full / all).toBeGreaterThan(0.94);
     }
   });
+  it('never touches the picture on a screen it has seen capped at 30', () => {
+    const p = new Pace();
+    // loading makes most frames late, and a few very late
+    for (let i = 0; i < 80; i++) p.rest(i % 5 === 0 ? 1 / 30 : i % 7 === 0 ? 0.3 : 0.05);
+    expect(play(p, 120, () => 1 / 30).seen).toEqual([1]);
+    // it still helps when even that is too much
+    play(p, 8, (s) => ms(Math.max(1000 / 30, 6 + 50 * s * s)));
+    expect(p.scale).toBeLessThan(0.85);
+  });
+  it('notices when the window moves to a quicker screen', () => {
+    const p = new Pace();
+    for (let i = 0; i < 24; i++) p.rest(1 / 30);
+    play(p, 5, () => 1 / 60);
+    play(p, 8, gpu(4, 24));
+    expect(p.scale).toBeLessThan(0.85);
+  });
   it('does not keep hunting when only one size fits', () => {
     const p = new Pace();
     play(p, 20, gpu(4, 24));

@@ -246,6 +246,25 @@ input[type='range']::-moz-range-thumb { width: 1.1em; height: 1.5em; border: 0; 
 .toast { position: absolute; left: 50%; top: 1.4em; transform: translate(-50%, -4em); background: var(--plate); color: var(--ink); font-weight: 750; padding: 0.6em 1.2em; transition: transform 0.2s, visibility 0.2s; visibility: hidden; z-index: 9; }
 .toast.in { transform: translate(-50%, 0); visibility: visible; }
 
+/* ---------------------------------------------------------------- opening */
+.film { position: absolute; inset: 0; z-index: 6; overflow: hidden; pointer-events: auto; --bar: max(0px, (100vh - 100vw / 2.35) / 2); }
+@media (max-aspect-ratio: 1/1) { .film { --bar: 9vh; } }
+.f-black { position: absolute; inset: 0; background: #06080b; visibility: hidden; opacity: 0; }
+.f-black.in { visibility: visible; opacity: 1; }
+.f-black.soft { transition: opacity 0.4s, visibility 0.4s; }
+.f-bar { position: absolute; left: 0; right: 0; top: 0; height: var(--bar); background: #06080b; transform: translateY(-101%); transition: transform 0.7s cubic-bezier(0.3, 0, 0.1, 1); }
+.f-bar.low { top: auto; bottom: 0; transform: translateY(101%); }
+.film.on .f-bar { transform: none; }
+.f-title { position: absolute; left: max(5vw, var(--pad)); top: 50%; translate: 0 -50%; font-weight: 900; font-stretch: 125%; font-style: italic; font-size: clamp(64px, min(13vw, 26vh), 300px); line-height: 0.8; letter-spacing: -0.035em; white-space: nowrap; visibility: hidden; }
+.f-title span { display: block; }
+.f-title span + span { margin-left: 0.42em; }
+.f-title.in { visibility: visible; animation: f-title 0.3s cubic-bezier(0.1, 0.8, 0.2, 1); }
+.f-title.go { transition: transform 0.85s cubic-bezier(0.5, 0, 0.1, 1); animation: none; }
+@keyframes f-title { from { scale: 1.5; opacity: 0; } }
+.f-skip { position: absolute; right: var(--pad); bottom: max(calc((var(--bar) - 2.4em) / 2), 1em); font-weight: 700; padding: 0.4em 1em; min-height: 2.4em; color: #c6cfd4; opacity: 0.75; }
+.f-skip:hover, .f-skip:focus-visible { opacity: 1; color: #fff; }
+.calm .f-title { animation: none; }
+
 /* ---------------------------------------------------------------- hud */
 .hud { position: absolute; inset: 0; z-index: 2; font-variant-numeric: tabular-nums; }
 .hud.off > *, .open ~ .none { visibility: hidden !important; }
