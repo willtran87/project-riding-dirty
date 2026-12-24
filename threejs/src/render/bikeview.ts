@@ -5,6 +5,7 @@ import { POSE as P, TRICKS, type Pose } from '../sim/pose';
 import { pickLod, SLOTS, type Assets, type Part, type Slot } from './assets';
 import { GLOBALS } from './chunks';
 import { gearDetail, gearTexture } from './gear';
+import { MUD } from './grime';
 import { liveryTexture, paletteFor, PRINTED, type Livery } from './livery';
 import { Ragdoll } from './ragdoll';
 import { aim, ARM, LEG, REST, type BoneName, type Limb } from './skeleton';
@@ -18,14 +19,14 @@ const AXLE_F = V(0, 0.352, -0.74), PIVOT = V(0, 0.405, 0.13);
 interface Paint {
   m: THREE.MeshStandardMaterial;
   map: THREE.Texture;
-  u: { uPal: { value: THREE.Vector4[] }; uMet: { value: number[] }; uAtlas: { value: THREE.Texture }; uDetail: { value: THREE.Texture }; uDirt: { value: number }; uDirtCol: { value: THREE.Color }; uGhost: { value: number } };
+  u: { uPal: { value: THREE.Vector4[] }; uMet: { value: number[] }; uAtlas: { value: THREE.Texture }; uDetail: { value: THREE.Texture }; uDirt: { value: number }; uMud: { value: number }; uDirtCol: { value: THREE.Color }; uGhost: { value: number } };
 }
 const is = (...s: Slot[]) => '(' + s.map((n) => `vSlot == ${SLOTS.indexOf(n)}`).join(' || ') + ')';
 
 /** Palette-driven paint, cloth and metal with dirt that builds up over a race. The rider shares everything with the bike but the picture. */
 export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean, bike?: Paint): Paint {
-  const pal = paletteFor(l);
-  const u: Paint['u'] = bike ? { ...bike.u, uAtlas: { value: map } } : { uPal: { value: pal.A }, uMet: { value: pal.B }, uAtlas: { value: map }, uDetail: { value: gearDetail() }, uDirt: { value: 0.12 }, uDirtCol: { value: new THREE.Color(0x6b4a2e) }, uGhost: { value: ghost ? 1 : 0 } };
+  const pal = paletteFor(l), mud = new THREE.Color(MUD);
+  const u: Paint['u'] = bike ? { ...bike.u, uAtlas: { value: map } } : { uPal: { value: pal.A }, uMet: { value: pal.B }, uAtlas: { value: map }, uDetail: { value: gearDetail() }, uDirt: { value: 0.12 }, uMud: { value: 0 }, uDirtCol: { value: new THREE.Color(0x6b4a2e) }, uGhost: { value: ghost ? 1 : 0 } };
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0, transparent: ghost, depthWrite: !ghost, opacity: ghost ? 0.3 : 1 });
   m.customProgramCacheKey = () => 'bike';
   m.onBeforeCompile = (s) => {
@@ -36,7 +37,7 @@ export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean, bike
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
         flat varying int vSlot; varying vec2 vAtlas; varying vec3 vObj; varying vec3 vON;
-        uniform vec4 uPal[${pal.A.length}]; uniform float uMet[${pal.B.length}]; uniform sampler2D uAtlas, uDetail; uniform float uDirt, uWet, uGhost; uniform vec3 uDirtCol;
+        uniform vec4 uPal[${pal.A.length}]; uniform float uMet[${pal.B.length}]; uniform sampler2D uAtlas, uDetail; uniform float uDirt, uMud, uWet, uGhost; uniform vec3 uDirtCol;
         float rise(vec2 q, vec2 x, vec2 y, float knit) { return textureGrad(uDetail, q, x, y).r * 2.4 + knit * .1 * sin(q.x * 3500.) * sin(q.y * 3500.); }
         float h31(vec3 p) { p = fract(p * .3183 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
         float n31(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f);
@@ -50,8 +51,14 @@ export function bikeMaterial(l: Livery, map: THREE.Texture, ghost: boolean, bike
         if (${is('lens')}) { float f = 1. - abs(dot(normalize(vNormal), normalize(vViewPosition))); base = mix(base, base.brg * 1.1 + .05, smoothstep(.1, .7, f + (vObj.y - 1.65) * 3.)); }
         float ao = ${is('lens')} ? 1. : vColor.r;
         float dn = n31(vObj * 9.) * .6 + n31(vObj * 31.) * .4;
-        float dk = smoothstep(1. - uDirt, 1.25 - uDirt * .8, dn * .9 + .36 * (1. - clamp(vObj.y, 0., 1.5) / 1.5) + .12 * (1. - ao)); // thickest on the boots, flecks on the helmet
+        float low = ${is('plate')} ? 0. : .36 * (1. - clamp(vObj.y, 0., 1.5) / 1.5), wiped = ${is('lens')} ? .3 : 1.; // numbers stay readable and goggles clear
+        float dk = wiped * smoothstep(1. - uDirt, 1.25 - uDirt * .8, dn * .9 + low + .12 * (1. - ao)); // thickest on the boots, flecks on the helmet
         base = mix(base, uDirtCol * (.7 + .5 * dn), dk * .86); rgh = mix(rgh, .95, dk); met *= 1. - dk;
+        if (uMud > .01) {
+          // thrown on in clods, so it has hard edges and covers what is under it
+          float mn = n31(vObj * 7. + 3.) * .6 + n31(vObj * 27.) * .4, mk = wiped * smoothstep(1.02 - uMud * .8, 1.1 - uMud * .8, mn * .9 + low + .08 * (1. - ao));
+          base = mix(base, vec3(${mud.r.toFixed(4)}, ${mud.g.toFixed(4)}, ${mud.b.toFixed(4)}) * (.6 + .8 * mn), mk * .95); rgh = mix(rgh, .85, mk); met *= 1. - mk;
+        }
         rgh = mix(rgh, rgh * .55, uWet);
         diffuseColor.rgb = base * mix(.35, 1., ao);`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(rgh, .05, 1.);')
@@ -123,6 +130,7 @@ export class BikeView {
   private boot = 0;
   mood: Mood = 'ride';
   dirt = 0.1;
+  mud = 0;
 
   constructor(assets: Assets, livery: Livery, private readonly opts: { ghost?: boolean; texSize?: number } = {}) {
     this.mat = bikeMaterial(livery, liveryTexture(livery, opts.texSize ?? 1024), !!opts.ghost);
@@ -192,7 +200,9 @@ export class BikeView {
     this.mat.u.uPal.value = pal.A;
     this.mat.u.uMet.value = pal.B;
   }
+  /** The dirt of a new track. Mud from the last one is gone. */
   setDirtColour(hex: number) {
+    this.mud = 0;
     this.mat.u.uDirtCol.value.set(hex);
   }
 
@@ -240,6 +250,7 @@ export class BikeView {
     this.wheelF.rotation.x = -p[P.WF];
     this.wheelR.rotation.x = -p[P.WR];
     this.mat.u.uDirt.value = this.dirt;
+    this.mat.u.uMud.value = this.mud;
     this.chassis.updateMatrix();
     this.root.updateMatrixWorld(true);
 
