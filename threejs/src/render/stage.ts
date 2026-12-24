@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { rng, sat, smooth } from '../core/math';
+import { Pace } from '../core/pace';
 import type { TrackId } from '../data/tracks';
 import type { World } from '../world/loader';
 import { Assets } from './assets';
@@ -152,9 +153,10 @@ export class Stage {
   fade = 1;
   /** Lightning, 0..1. */
   flash = 0;
-  /** Resolution multiplier, lowered automatically when frames run long. */
-  res = 1;
-  private slow = 0;
+  /** Lowers the resolution when frames run long. */
+  readonly pace = new Pace();
+  /** The scale the buffers were last sized for. */
+  private fitted = 1;
   private effects: Promise<unknown> = Promise.resolve();
   private readonly amb = new THREE.Color();
 
@@ -173,7 +175,10 @@ export class Stage {
     this.qualityId = q;
     this.quality = QUALITY[q];
     this.sky = new Sky(this.renderer, this.scene);
-    addEventListener('resize', () => this.resize());
+    addEventListener('resize', () => {
+      this.resize();
+      this.pace.settle();
+    });
   }
 
   async init(progress: (f: number) => void) {
@@ -210,24 +215,15 @@ export class Stage {
 
   private pixelRatio() {
     const q = this.quality.scale;
-    return Math.min(devicePixelRatio, 2) * (q > 1 && devicePixelRatio >= 1.5 ? 1 : q) * this.res;
-  }
-  /** Drop render resolution when the machine cannot hold frame rate. */
-  adapt(dt: number) {
-    if (dt > 0.2) return;
-    this.slow = Math.max(0, this.slow + (dt > 1 / 47 ? dt : -dt * 0.5));
-    if (this.slow > 1.6 && this.res > 0.56) {
-      this.res = Math.max(0.55, this.res - 0.12);
-      this.slow = 0;
-      this.renderer.setPixelRatio(this.pixelRatio());
-      this.resize();
-    }
+    return Math.min(devicePixelRatio, 2) * (q > 1 && devicePixelRatio >= 1.5 ? 1 : q) * this.pace.scale;
   }
 
   resize() {
     const w = innerWidth, h = innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.fitted = this.pace.scale;
+    this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.setSize(w, h, false);
     this.post?.setSize(w, h);
   }
@@ -305,6 +301,8 @@ export class Stage {
     this.post.set(this.sky.look.exposure * (1 + this.flash * 1.6), this.sky.look.bloom, this.speedBlur, this.time);
     this.post.tune({ fade: this.fade });
     this.renderer.info.reset();
+    if (this.fitted !== this.pace.scale) this.post.fit(this.pixelRatio());
+    this.fitted = this.pace.scale;
     this.post.render(dt);
   }
 }

@@ -53,13 +53,14 @@ vec4 heights(vec2 uv) {
   return clamp(vec4(grain, clod, rock, litter), 0., 1.);
 }`;
 const H_FRAG = COMMON + `void main() { gl_FragColor = heights(vUv); }`;
-/** Normals come from the rendered heights: evaluating the noise four times over took seconds to compile. */
+/** Normals come from the rendered heights: evaluating the noise four times over took seconds to compile. Mode 2 copies the heights as they are. */
 const N_FRAG = /* glsl */ `
 precision highp float;
 uniform float uMode; uniform sampler2D uSrc; uniform int uSize;
 vec4 at(ivec2 p) { return texelFetch(uSrc, ivec2((p.x + uSize) % uSize, (p.y + uSize) % uSize), 0); }
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
+  if (uMode > 1.5) { gl_FragColor = at(p); return; }
   vec4 dx = at(p - ivec2(1, 0)) - at(p + ivec2(1, 0)), dy = at(p - ivec2(0, 1)) - at(p + ivec2(0, 1));
   vec2 a = uMode < .5 ? vec2(dx.g, dy.g) * 9. : vec2(dx.b, dy.b) * 9.;
   vec2 b = uMode < .5 ? vec2(dx.r, dy.r) * 4. : vec2(dx.a, dy.a) * 4.;
@@ -74,17 +75,21 @@ export interface GroundTex {
   dispose(): void;
 }
 
-/** Paints the tiling dirt maps on the graphics card. */
+/**
+ * Paints the tiling dirt maps on the graphics card. Slopes need the heights in full precision, but the finished maps are plain 8-bit:
+ * they look the same, the ground shader reads them several times a pixel, and not every phone can filter float textures.
+ */
 export async function bakeGround(renderer: THREE.WebGLRenderer, size = 1024): Promise<GroundTex> {
   const mat = (frag: string, mode = 0, src: THREE.Texture | null = null) =>
     new THREE.ShaderMaterial({ vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: frag, uniforms: { uMode: { value: mode }, uSrc: { value: src }, uSize: { value: size } }, toneMapped: false, depthTest: false });
-  const target = (type: THREE.TextureDataType) => new THREE.WebGLRenderTarget(size, size, {
+  const target = () => new THREE.WebGLRenderTarget(size, size, {
     wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
-    anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()), depthBuffer: false, type,
+    anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()), depthBuffer: false,
   });
-  const rts = [target(THREE.FloatType), target(THREE.HalfFloatType), target(THREE.HalfFloatType)], height = rts[0].texture;
-  const mats = [mat(H_FRAG), mat(N_FRAG, 0, height), mat(N_FRAG, 1, height)];
-  await precompile(renderer, mats, rts[0]);
+  const exact = new THREE.WebGLRenderTarget(size, size, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, type: THREE.FloatType });
+  const maps = [target(), target(), target()], rts = [exact, ...maps];
+  const mats = [mat(H_FRAG), mat(N_FRAG, 2, exact.texture), mat(N_FRAG, 0, exact.texture), mat(N_FRAG, 1, exact.texture)];
+  await precompile(renderer, mats, exact);
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), scene = new THREE.Scene(), quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)), prev = renderer.getRenderTarget();
   scene.add(quad);
   mats.forEach((m, i) => {
@@ -95,5 +100,6 @@ export async function bakeGround(renderer: THREE.WebGLRenderer, size = 1024): Pr
   });
   renderer.setRenderTarget(prev);
   quad.geometry.dispose();
-  return { height, nrmA: rts[1].texture, nrmB: rts[2].texture, dispose: () => rts.forEach((r) => r.dispose()) };
+  exact.dispose();
+  return { height: maps[0].texture, nrmA: maps[1].texture, nrmB: maps[2].texture, dispose: () => maps.forEach((r) => r.dispose()) };
 }
