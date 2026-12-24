@@ -1,9 +1,9 @@
 import { wrapPi } from '../core/math';
-import type { Bike, TrickId } from './bike';
+import { KICK, type Bike, type TrickId } from './bike';
 
 /** Flat snapshot of everything the renderer needs, so live bikes, replays and ghosts share one path. */
-export const POSE = { X: 0, Y: 1, Z: 2, YAW: 3, PITCH: 4, ROLL: 5, CF: 6, CR: 7, STEER: 8, WF: 9, WR: 10, VT: 11, VL: 12, LEAN: 13, THR: 14, BRK: 15, SLIDE: 16, TRICK: 17, HOLD: 18, AIR: 19, CRASH: 20, GF: 21, GR: 22, SPIN: 23, RPM: 24, SURF: 25, VY: 26, BOOST: 27 } as const;
-export const POSE_N = 28;
+export const POSE = { X: 0, Y: 1, Z: 2, YAW: 3, PITCH: 4, ROLL: 5, CF: 6, CR: 7, STEER: 8, WF: 9, WR: 10, VT: 11, VL: 12, LEAN: 13, THR: 14, BRK: 15, SLIDE: 16, TRICK: 17, HOLD: 18, AIR: 19, CRASH: 20, GF: 21, GR: 22, SPIN: 23, RPM: 24, SURF: 25, VY: 26, BOOST: 27, KICK: 28, FLINCH: 29, SHAKEN: 30 } as const;
+export const POSE_N = 31;
 export type Pose = Float32Array;
 export const TRICKS: (TrickId | null)[] = [null, 'NO_HANDER', 'CAN_CAN', 'SUPERMAN', 'SEAT_GRAB', 'SPIN'];
 export const SURFACES = ['PACKED', 'LOAM', 'LOOSE', 'GRAVEL', 'MUD', 'SAND', 'GRASS', 'ROCK', 'WATER'] as const;
@@ -37,6 +37,10 @@ export function capture(b: Bike, o: Pose, at = 0) {
   o[at + 25] = SURFACES.indexOf(b.surface);
   o[at + 26] = b.vy;
   o[at + 27] = b.boost > 0 ? 1 : b.rail > 0 ? 2 : b.compose > 0 ? 3 : 0;
+  // how far through the kick, signed by side
+  o[at + 28] = (b.kickT / KICK.TIME) * b.kickSide;
+  o[at + 29] = b.flinch;
+  o[at + 30] = b.shaken;
   return o;
 }
 

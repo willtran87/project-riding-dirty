@@ -17,7 +17,7 @@ Then open <http://localhost:5178/>.
 | `npm run preview` | Serves `dist/` on <http://localhost:5179/> |
 | `npm test` | Headless rules, physics, lesson and save tests (about 30 s) |
 | `npm run smoke` | Opens the built game in a browser, starts a race, pauses and quits. Run `npm run build` first. |
-| `npm run assets` | Rebuilds the models with Blender 5. Only needed after changing `blender/`. |
+| `npm run assets` | Rebuilds the models with Blender 5. Only needed after changing `blender/`. Add names to build only some, such as `npm run assets -- props people`. |
 
 `npm run smoke` needs a browser once: `npx playwright install chromium`.
 
@@ -33,7 +33,8 @@ Every key can be changed in Settings, Controls.
 | Preload a jump | Space | A |
 | Flow | Shift | X |
 | Technique | C | B |
-| Tricks (hold in the air) | 1 to 5, or J K L I U | Right stick, Y |
+| Kick the rider beside you | F | Y |
+| Tricks (hold in the air) | 1 to 5, or J K L I U | Right stick, Y in the air |
 | Shift up, down (manual gearbox) | E, Q | RB, LB |
 | Camera, look back | V, B | D-pad up, down |
 | Back to the track | R | View |
@@ -47,6 +48,7 @@ How to ride:
 - Preload up the face and let go at the lip. Match the bike to the landing.
 - A tap on lean trims the bike. Holding it with enough air underneath commits to a flip.
 - Clean riding fills Flow. It gives a surge on a straight, a rail in a corner, or a settled bike in the air.
+- Kick riders who are alongside. About three hits in a row put someone on the ground, or just one while they are in the air, sliding, wheelying or wobbling. Rivals kick too, and they hold grudges: watch the balance bar.
 
 ## How it is put together
 
@@ -59,12 +61,13 @@ How to ride:
 | `src/game` | Career, saves, input, the race session and the paddock menu scene |
 | `src/ui` | Menus, HUD and touch controls |
 | `src/data` | Tracks, events, lessons, riders, bikes, parts and prices |
-| `blender` | Python scripts that model everything in `public/models` |
+| `blender` | Python scripts that model everything in `public/models` and paint the shared surface textures. Blender exports to `blender/out` (not in git) and `tools/pack_models.mjs` shrinks that into the files the game downloads. |
 | `tools` | Development helpers |
 
-Handy while tuning (`npm run dev` must be running for the first two):
+Handy while tuning (`npm run dev` must be running for the first three):
 
 - `node tools/play.mjs ride:MESA_MAIN wait:8 shot:look` plays an event on autopilot and saves a picture to `.shots/`.
+- `node tools/look.mjs MESA_HEAT test van fan_a grandstand` photographs models where they stand in the game.
 - `node tools/gpucost.mjs PINE_RIDGE HIGH 1920x1080` shows what each part of a frame costs.
 - `tools/raceall.ts` runs every event headless. `tools/keysim.ts` rides like a person on a keyboard, for checking difficulty. Bundle either with `npx esbuild tools/keysim.ts --bundle --platform=node --format=esm --outfile=.shots/keysim.mjs`, then run it with `node`.
 

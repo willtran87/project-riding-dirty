@@ -11,6 +11,7 @@ export class TouchPad {
   private readonly knob = h('i');
   private readonly stick = h('div.t-stick', this.knob);
   private readonly tech = h('button.t-btn.t-tech', 'Tech');
+  private readonly kick = h('button.t-btn.t-kick', 'Kick');
   private readonly shift = h('div.t-shift');
   private stickId = -1;
   private ox = 0;
@@ -74,15 +75,17 @@ export class TouchPad {
     this.root.append(
       zone,
       hold(h('button.t-btn.t-gas', 'Gas'), (v) => (t.gas = v ? 1 : 0)), hold(h('button.t-btn.t-brake', 'Brake'), (v) => (t.brake = v ? 1 : 0)), hold(h('button.t-btn.t-jump', 'Jump'), (v) => (t.preload = v)),
-      hold(h('button.t-btn.t-flow', 'Flow'), (v) => v && (t.flow = true)), this.tech, this.shift,
+      hold(h('button.t-btn.t-flow', 'Flow'), (v) => v && (t.flow = true)), this.tech, hold(this.kick, (v) => v && (t.kick = true)), this.shift,
       hold(h('button.t-btn.t-sm.t-pause', { 'aria-label': 'Pause' }, 'II'), (v) => v && input.fire('pause')), hold(h('button.t-btn.t-sm.t-reset', { 'aria-label': 'Reset to track' }, '↺'), (v) => v && input.fire('reset')),
     );
   }
   show(v: boolean) {
     this.root.hidden = !v;
   }
-  update(grounded: boolean, gate: boolean, manual: boolean) {
+  update(grounded: boolean, gate: boolean, manual: boolean, solo: boolean, target: boolean) {
     if (this.root.hidden) return;
+    this.kick.hidden = solo || gate;
+    this.kick.classList.toggle('reach', target);
     if (this.air === grounded) {
       this.air = !grounded;
       this.tech.textContent = this.air ? 'Trick' : 'Tech';

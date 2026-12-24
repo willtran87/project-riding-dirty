@@ -26,4 +26,8 @@ export const GLOBALS = {
   uTime: { value: 0 },
   uWind: { value: 0.5 },
   uWet: { value: 0 },
+  /** Tiling wood, bark, rust, cloth and so on. */
+  uSurf: { value: null as THREE.Texture | null },
+  /** Colour of the loose dirt that settles on everything. */
+  uDust: { value: new THREE.Color(0x9a7450) },
 };

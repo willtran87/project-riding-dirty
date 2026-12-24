@@ -36,7 +36,7 @@ export class Driver {
 
   update(dt: number, profile: Float32Array): Controls {
     const b = this.bike, c = b.course, o = this.out, sk = this.skill, dir = this.reverse ? -1 : 1;
-    o.flow = o.tech = false;
+    o.flow = o.tech = o.kick = false;
     o.trick = null;
     o.shift = 0;
     o.lean = 0;

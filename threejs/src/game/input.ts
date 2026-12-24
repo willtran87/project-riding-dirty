@@ -1,13 +1,13 @@
 import { approach, clamp, sat } from '../core/math';
 import { idle, type Controls, type TrickId } from '../sim/bike';
 
-export type Action = 'gas' | 'brake' | 'left' | 'right' | 'forward' | 'back' | 'preload' | 'flow' | 'tech' | 'up' | 'down' | 'nohander' | 'cancan' | 'seatgrab' | 'superman' | 'spin' | 'reset' | 'camera' | 'lookback' | 'pause';
+export type Action = 'gas' | 'brake' | 'left' | 'right' | 'forward' | 'back' | 'preload' | 'flow' | 'tech' | 'kick' | 'up' | 'down' | 'nohander' | 'cancan' | 'seatgrab' | 'superman' | 'spin' | 'reset' | 'camera' | 'lookback' | 'pause';
 export const ACTIONS: [Action, string][] = [
-  ['gas', 'Throttle'], ['brake', 'Brake'], ['left', 'Steer left'], ['right', 'Steer right'], ['forward', 'Lean forward'], ['back', 'Lean back'], ['preload', 'Preload jump'], ['flow', 'Use Flow'], ['tech', 'Technique'],
+  ['gas', 'Throttle'], ['brake', 'Brake'], ['left', 'Steer left'], ['right', 'Steer right'], ['forward', 'Lean forward'], ['back', 'Lean back'], ['preload', 'Preload jump'], ['flow', 'Use Flow'], ['tech', 'Technique'], ['kick', 'Kick'],
   ['nohander', 'No-hander'], ['cancan', 'Can-can'], ['seatgrab', 'Seat grab'], ['superman', 'Superman'], ['spin', '360 (with steer)'], ['up', 'Shift up'], ['down', 'Shift down'], ['reset', 'Reset to track'], ['camera', 'Change camera'], ['lookback', 'Look back'], ['pause', 'Pause'],
 ];
 export const DEFAULT_BINDS: Record<Action, string[]> = {
-  gas: ['KeyW'], brake: ['KeyS'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'], forward: ['ArrowUp'], back: ['ArrowDown'], preload: ['Space'], flow: ['ShiftLeft', 'ShiftRight'], tech: ['KeyC'],
+  gas: ['KeyW'], brake: ['KeyS'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'], forward: ['ArrowUp'], back: ['ArrowDown'], preload: ['Space'], flow: ['ShiftLeft', 'ShiftRight'], tech: ['KeyC'], kick: ['KeyF'],
   nohander: ['Digit1', 'KeyJ'], cancan: ['Digit2', 'KeyK'], seatgrab: ['Digit3', 'KeyL'], superman: ['Digit4', 'KeyI'], spin: ['Digit5', 'KeyU'], up: ['KeyE'], down: ['KeyQ'], reset: ['KeyR'], camera: ['KeyV'], lookback: ['KeyB'], pause: ['Escape', 'KeyP'],
 };
 const NAMES: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Space: 'Space', ShiftLeft: 'Shift', ShiftRight: 'Right Shift', Escape: 'Esc', ControlLeft: 'Ctrl', ControlRight: 'Right Ctrl', Enter: 'Enter', AltLeft: 'Alt', AltRight: 'Right Alt', Semicolon: ';', Comma: ',', Period: '.', Slash: '/', Backquote: '`' };
@@ -15,7 +15,7 @@ export const keyName = (c: string) => NAMES[c] ?? c.replace(/^(Key|Digit)/, '').
 
 export type Device = 'keys' | 'pad' | 'touch';
 export type Nav = 'up' | 'down' | 'left' | 'right' | 'ok' | 'back' | 'tabL' | 'tabR';
-const PAD_NAMES: Partial<Record<Action, string>> = { gas: 'RT', brake: 'LT', left: 'Left stick', right: 'Left stick', forward: 'Left stick up', back: 'Left stick down', preload: 'A', flow: 'X', tech: 'B', nohander: 'Right stick →', cancan: 'Right stick ←', seatgrab: 'Right stick ↓', superman: 'Right stick ↑', spin: 'Y', up: 'RB', down: 'LB', reset: 'View', camera: 'D-pad ↑', lookback: 'D-pad ↓', pause: 'Menu' };
+const PAD_NAMES: Partial<Record<Action, string>> = { gas: 'RT', brake: 'LT', left: 'Left stick', right: 'Left stick', forward: 'Left stick up', back: 'Left stick down', preload: 'A', flow: 'X', tech: 'B', kick: 'Y', nohander: 'Right stick →', cancan: 'Right stick ←', seatgrab: 'Right stick ↓', superman: 'Right stick ↑', spin: 'Y in the air', up: 'RB', down: 'LB', reset: 'View', camera: 'D-pad ↑', lookback: 'D-pad ↓', pause: 'Menu' };
 
 /** Keyboard, gamepad and touch merged into one set of controls. */
 export class Input {
@@ -24,7 +24,7 @@ export class Input {
   autoGas = false;
   rumbleOn = true;
   /** Written by the on-screen controls. */
-  readonly touch = { x: 0, y: 0, gas: 0, brake: 0, preload: false, flow: false, tech: false, trick: null as TrickId | null };
+  readonly touch = { x: 0, y: 0, gas: 0, brake: 0, preload: false, flow: false, tech: false, kick: false, trick: null as TrickId | null };
   onAction: (a: Action) => void = () => undefined;
   onNav: (n: Nav) => boolean = () => false;
   onDevice: () => void = () => undefined;
@@ -81,7 +81,7 @@ export class Input {
     this.letGo();
   }
   private letGo() {
-    Object.assign(this.touch, { x: 0, y: 0, gas: 0, brake: 0, preload: false, flow: false, tech: false, trick: null });
+    Object.assign(this.touch, { x: 0, y: 0, gas: 0, brake: 0, preload: false, flow: false, tech: false, kick: false, trick: null });
   }
   clear() {
     this.held.clear();
@@ -120,7 +120,7 @@ export class Input {
       this.stickNav = 0.24;
       this.onNav(Math.abs(ax) > Math.abs(ay) ? (ax > 0 ? 'right' : 'left') : ay > 0 ? 'down' : 'up');
     }
-    if (!used) for (const [i, a] of [[2, 'flow'], [1, 'tech'], [5, 'up'], [4, 'down'], [8, 'reset'], [9, 'pause'], [12, 'camera']] as [number, Action][]) if (hit(i)) this.fire(a);
+    if (!used) for (const [i, a] of [[2, 'flow'], [1, 'tech'], [3, 'kick'], [5, 'up'], [4, 'down'], [8, 'reset'], [9, 'pause'], [12, 'camera']] as [number, Action][]) if (hit(i)) this.fire(a);
     this.prevPad = b;
   }
 
@@ -159,8 +159,10 @@ export class Input {
     o.trick = grounded ? null : trick;
     o.flow = this.edge.has('flow') || t.flow;
     o.tech = this.edge.has('tech') || t.tech;
+    // Y spins the bike in the air and kicks on the ground
+    o.kick = (this.edge.has('kick') || t.kick) && !o.trick;
     o.shift = this.edge.has('up') ? 1 : this.edge.has('down') ? -1 : 0;
-    t.flow = t.tech = false;
+    t.flow = t.tech = t.kick = false;
     this.edge.clear();
     return o;
   }

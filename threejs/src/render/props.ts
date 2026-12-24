@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import type { Scenery, Inst } from '../world/scenery';
-import type { Assets } from './assets';
+import { pickLod, type Assets } from './assets';
 import { instMatrix, solidMaterial } from './flora';
 import { gateTexture, signTexture } from './signs';
 
 const SHIRTS = [0xe4322b, 0xf6f4ec, 0x1f5fd6, 0xffc61a, 0x2c3138, 0x35b8a4, 0xd97a2b, 0x6b7f8f, 0x8c3f6e, 0x4d7a44, 0xdad3c0, 0x27435f];
-const CHUNK = 190;
+const DRUMS = [0x2f5f8f, 0xb5402c, 0x3c6b4b, 0xc99a2e, 0x8a8d90, 0x3a4048];
+/** Chunk size in metres: small where the model has a light version, so the switch happens close to each object. */
+const CHUNK = 190, CHUNK_LOD = 110, CHUNK_FANS = 56;
 
 /** Instanced trackside objects, split into chunks so off-screen ones are culled. */
 export class Props {
@@ -16,14 +18,16 @@ export class Props {
   private readonly vinyl = new Map<THREE.Texture, THREE.MeshStandardMaterial>();
   private readonly gateMats: THREE.Material[] = [];
   readonly gateBars: THREE.Group[] = [];
+  private readonly lods: { mesh: THREE.InstancedMesh; at: number; far: number }[] = [];
   private gateT = 0;
 
-  constructor(private readonly assets: Assets, private readonly scenery: Scenery, crowdDetail: number) {
+  constructor(private readonly assets: Assets, private readonly scenery: Scenery, crowdDetail: number, lodScale = 1) {
     this.solid = solidMaterial({ lamp: this.lamp });
     this.crowd = solidMaterial({ crowd: true });
     const groups = new Map<string, Inst[]>();
     const push = (i: Inst, v: number) => {
-      const k = `${i.k}|${v}|${Math.floor(i.x / CHUNK)}|${Math.floor(i.z / CHUNK)}`;
+      const size = i.k.startsWith('fan_') ? CHUNK_FANS : assets.props[i.k].solid?.userData.lod ? CHUNK_LOD : CHUNK;
+      const k = `${i.k}|${v}|${Math.floor(i.x / size)}|${Math.floor(i.z / size)}`;
       (groups.get(k) ?? groups.set(k, []).get(k)!).push(i);
     };
     for (const p of scenery.props) push(p, assets.props[p.k].vinyl ? p.v : 0);
@@ -31,22 +35,42 @@ export class Props {
     const M = new THREE.Matrix4(), C = new THREE.Color();
     for (const [key, list] of groups) {
       const [k, v] = key.split('|');
-      const a = assets.props[k], fan = k.startsWith('fan_');
+      const a = assets.props[k], fan = k.startsWith('fan_'), dye = fan ? SHIRTS : DRUMS;
       const make = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
         const m = new THREE.InstancedMesh(geo, mat, list.length);
         list.forEach((i, n) => {
           m.setMatrixAt(n, instMatrix(i, M));
-          if (a.shirt) m.setColorAt(n, C.set(SHIRTS[i.v % SHIRTS.length]));
+          if (mat === this.solid || fan) m.setColorAt(n, C.set(dye[(fan ? i.v : Math.floor(Math.abs(i.x * 3 + i.z * 7))) % dye.length]));
         });
-        m.castShadow = k !== 'stake' && k !== 'gate_base';
+        // a banner's printed sheet already throws its shadow, the thin frame adds nothing
+        m.castShadow = k !== 'stake' && k !== 'gate_base' && !(k === 'banner' && mat === this.solid);
         m.receiveShadow = true;
         m.computeBoundingSphere();
+        m.name = k;
         this.group.add(m);
+        return m;
       };
-      if (a.solid) make(a.solid, fan ? this.crowd : this.solid);
+      if (a.solid) {
+        const mesh = make(a.solid, fan ? this.crowd : this.solid);
+        if (a.solid.userData.lod) {
+          const g = a.solid, l = { mesh, at: (17 + 5 * g.boundingSphere!.radius) * lodScale, far: 0 };
+          this.lods.push(l);
+          // both versions share one buffer: pick the range just before each draw, and always the light one for shadows
+          mesh.onBeforeRender = () => pickLod(g, l.far);
+          mesh.onBeforeShadow = () => pickLod(g, 1);
+        }
+      }
       if (a.vinyl) make(a.vinyl, this.vinylMat(signTexture(k, Number(v), scenery.course.def)));
     }
     this.buildGate();
+  }
+
+  /** Swap whole chunks to their light models once the nearest edge is far enough away. */
+  update(eye: THREE.Vector3) {
+    for (const l of this.lods) {
+      const s = l.mesh.boundingSphere!;
+      l.far = eye.distanceTo(s.center) - s.radius > l.at * (l.far ? 0.9 : 1) ? 1 : 0;
+    }
   }
 
   private vinylMat(t: THREE.Texture) {
