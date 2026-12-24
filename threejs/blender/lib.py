@@ -13,7 +13,7 @@ import bpy
 from mathutils import Matrix, Vector, noise
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.normpath(os.path.join(HERE, "..", "public", "models"))
+OUT = os.path.normpath(os.path.join(HERE, "out"))
 SHOTS = os.path.normpath(os.path.join(HERE, "..", ".shots"))
 V = Vector
 
@@ -45,6 +45,15 @@ PALETTE = {
     "lens": ("ff9a2e", 0.06, 0.35),
     "skin": ("b98463", 0.7, 0.0),
 }
+
+
+# Layers of public/textures/surface.webp, painted by surfaces.py, and how many metres one tile covers.
+SURF = {
+    "none": 1.0, "paint": 1.6, "steel": 0.8, "rust": 1.2, "wood": 1.3, "bark": 1.3, "birch": 1.1, "straw": 0.55,
+    "concrete": 1.6, "tin": 0.9, "cloth": 0.62, "rubber": 0.7, "gravel": 1.1, "rock": 2.4, "shingle": 1.5, "rings": 1.0, "cactus": 0.5,
+}
+# how much separate parts of one material differ in brightness, so planks and logs are not all alike
+TONE = {"wood": 0.2, "bark": 0.12, "shingle": 0.06, "straw": 0.1, "rust": 0.1, "rock": 0.12, "steel": 0.08, "concrete": 0.05, "tin": 0.05, "paint": 0.03, "rings": 0.1}
 
 
 def srgb(hexstr):
@@ -157,15 +166,32 @@ def tube(points, r, seg=10, per=1, closed=False, square=None, caps=True):
             ring = [p + (a * math.cos(t) + b * math.sin(t)) * rr for t in (math.tau * k / seg for k in range(seg))]
         rings.append(_verts(bm, ring))
     m = len(rings[0])
+    wrap = None if square else _wrap(bm)
+    s, big = 0.0, max(r) if isinstance(r, (list, tuple)) else r
     for i in range(n if closed else n - 1):
         r0, r1 = rings[i], rings[(i + 1) % n]
+        step = (pts[(i + 1) % n] - pts[i]).length
         for k in range(m):
-            bm.faces.new((r0[k], r0[(k + 1) % m], r1[(k + 1) % m], r1[k]))
+            f = bm.faces.new((r0[k], r0[(k + 1) % m], r1[(k + 1) % m], r1[k]))
+            if wrap:
+                _lay(f, wrap, ((s, k / m), (s, (k + 1) / m), (s + step, (k + 1) / m), (s + step, k / m)), math.tau * big)
+        s += step
     if caps and not closed:
         bm.faces.new(list(reversed(rings[0])))
         bm.faces.new(rings[-1])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
+
+
+def _wrap(bm):
+    """Loop layers that remember metres along and turns around a swept shape (see surface_uv)."""
+    return bm.loops.layers.uv.new("along"), bm.loops.layers.uv.new("around")
+
+
+def _lay(f, wrap, uv, circ):
+    for l, q in zip(f.loops, uv):
+        l[wrap[0]].uv = q
+        l[wrap[1]].uv = (circ, 1)
 
 
 def cyl(p0, p1, r0, r1=None, seg=16):
@@ -191,11 +217,17 @@ def lathe(profile, center=(0, 0, 0), seg=32, axis="x", closed=False):
             ring.append(bm.verts.new(p + c))
         rings.append(ring)
     n = len(profile)
+    wrap = _wrap(bm)
+    s = [0.0]
+    for i in range(n):
+        s.append(s[-1] + math.dist(profile[i], profile[(i + 1) % n]))
+    circ = math.tau * max(p[0] for p in profile)
     for k in range(seg):
         a, b = rings[k], rings[(k + 1) % seg]
         for i in range(n if closed else n - 1):
             j = (i + 1) % n
-            bm.faces.new((a[i], a[j], b[j], b[i]))
+            f = bm.faces.new((a[i], a[j], b[j], b[i]))
+            _lay(f, wrap, ((s[i], k / seg), (s[i + 1], k / seg), (s[i + 1], (k + 1) / seg), (s[i], (k + 1) / seg)), circ)
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
@@ -206,9 +238,15 @@ def loft(sections, caps=True):
     bm = bmesh.new()
     rings = [_verts(bm, s) for s in sections]
     m = len(rings[0])
-    for a, b in zip(rings, rings[1:]):
+    wrap = _wrap(bm) if m > 8 else None  # boxy shapes are textured panel by panel instead
+    s, circ = 0.0, max(sum((V(q[k]) - V(q[k - 1])).length for k in range(m)) for q in sections)
+    for a, b, p, q in zip(rings, rings[1:], sections, sections[1:]):
+        step = (sum((V(c) for c in q), V()) / m - sum((V(c) for c in p), V()) / m).length
         for k in range(m):
-            bm.faces.new((a[k], a[(k + 1) % m], b[(k + 1) % m], b[k]))
+            f = bm.faces.new((a[k], a[(k + 1) % m], b[(k + 1) % m], b[k]))
+            if wrap:
+                _lay(f, wrap, ((s, k / m), (s, (k + 1) / m), (s + step, (k + 1) / m), (s + step, k / m)), circ)
+        s += step
     if caps:
         bm.faces.new(list(reversed(rings[0])))
         bm.faces.new(rings[-1])
@@ -267,6 +305,36 @@ def ico(center, r, sub=2, scale=(1, 1, 1)):
     return bm
 
 
+def surface_uv(b2, uvl, surf, grain=None, seed=0):
+    """Lay the surface texture over a part in real metres, with its grain (texture x) along the part."""
+    T = SURF[surf]
+    R = random.Random(seed)
+    ou, ov = R.random(), R.random()
+    along, around = b2.loops.layers.uv.get("along"), b2.loops.layers.uv.get("around")
+    if grain is None:
+        cos = [v.co for v in b2.verts]
+        ext = [max(c[i] for c in cos) - min(c[i] for c in cos) for i in range(3)]
+        far = max(range(3), key=lambda i: ext[i])
+        g = V((0, 0, 0))
+        g[far] = 1
+        # follow a part that lies at an angle: use its longest edge direction
+        e = max(b2.edges, key=lambda e: e.calc_length(), default=None)
+        if e is not None and e.calc_length() > 0.6 * V(ext).length:
+            g = (e.verts[1].co - e.verts[0].co).normalized()
+    else:
+        g = V(grain).normalized()
+    a, b = frame_from(g)
+    for f in b2.faces:
+        n = f.normal
+        k = max(range(3), key=lambda i: abs(n.dot((g, a, b)[i])))
+        pu, pv = ((b, a), (g, b), (g, a))[k]
+        for l in f.loops:
+            if along and l[around].uv.x > 0:
+                l[uvl].uv = (l[along].uv.x / T + ou, l[along].uv.y * max(1, round(l[around].uv.x / T)) + ov)
+            else:
+                l[uvl].uv = (l.vert.co.dot(pu) / T + ou, l.vert.co.dot(pv) / T + ov)
+
+
 def xform(bm, m):
     bm.transform(m)
     return bm
@@ -279,13 +347,16 @@ class Kit:
 
     def __init__(self):
         self.groups = {}
+        self.parts = 0
 
-    def add(self, group, mat, bm, *, bevel=0.0, bevel_seg=2, sub=0, solid=0.0, mirror=False, sharp=38, solid_offset=0.0, weights=None, uv=None, crisp=False):
+    def add(self, group, mat, bm, *, bevel=0.0, bevel_seg=2, sub=0, solid=0.0, mirror=False, sharp=38, solid_offset=0.0, weights=None, uv=None, crisp=False, surf=None, grain=None, tone=None):
         me = bpy.data.meshes.new(group)
         bm.to_mesh(me)
         bm.free()
-        ob = bpy.data.objects.new(group, me)
-        bpy.context.scene.collection.objects.link(ob)
+        plain = not (sub or solid or bevel)
+        if not plain:
+            ob = bpy.data.objects.new(group, me)
+            bpy.context.scene.collection.objects.link(ob)
         if crisp and sub:  # subdivide the open sheet first so panel corners stay sharp
             ss = ob.modifiers.new("ss", "SUBSURF")
             ss.levels = ss.render_levels = sub
@@ -304,9 +375,12 @@ class Kit:
         if sub:
             ss = ob.modifiers.new("ss", "SUBSURF")
             ss.levels = ss.render_levels = sub
-        dg = bpy.context.evaluated_depsgraph_get()
-        new = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
-        bpy.data.objects.remove(ob)
+        if plain:
+            new = me
+        else:
+            dg = bpy.context.evaluated_depsgraph_get()
+            new = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
+            bpy.data.objects.remove(ob)
         b2 = bmesh.new()
         b2.from_mesh(new)
         if mirror:
@@ -325,12 +399,25 @@ class Kit:
             for f in b2.faces:
                 for l in f.loops:
                     l[uvl].uv = uv(l.vert.co)
+        elif surf:
+            surface_uv(b2, uvl, surf, grain, self.parts)
+        for extra in ("along", "around"):
+            if b2.loops.layers.uv.get(extra):
+                b2.loops.layers.uv.remove(b2.loops.layers.uv[extra])
+        if surf:
+            # brightness of this part, multiplied into the baked shading later
+            t = b2.verts.layers.float.new("tone")
+            j = TONE.get(surf, 0)
+            base = random.Random(self.parts * 7 + 1).uniform(1 - j, 1 + j * 0.6)
+            for v in b2.verts:
+                v[t] = base * (tone(v.co) if callable(tone) else 1 if tone is None else tone)
+        self.parts += 1
         b2.to_mesh(new)
         b2.free()
         new.materials.clear()
         new.materials.append(material(mat) if isinstance(mat, str) else mat)
+        # joins the scene in join(): thousands of loose parts there would slow every later one down
         ob = bpy.data.objects.new(group, new)
-        bpy.context.scene.collection.objects.link(ob)
         if weights:
             for bone, fn in weights.items():
                 vg = ob.vertex_groups.new(name=bone)
@@ -345,6 +432,8 @@ class Kit:
         obs = self.groups.pop(group)
         bpy.ops.object.select_all(action="DESELECT")
         for o in obs:
+            if not o.users_collection:
+                bpy.context.scene.collection.objects.link(o)
             o.select_set(True)
         bpy.context.view_layer.objects.active = obs[0]
         if len(obs) > 1:
@@ -377,6 +466,38 @@ def decimated(objects, ratios):
         me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg), preserve_all_data_layers=True, depsgraph=dg)
         ob.modifiers.clear()
         ob.data = me
+
+
+def crisp_normals(obs):
+    """Flat panels stay flat and only the bevels catch the light."""
+    for o in obs:
+        m = o.modifiers.new("wn", "WEIGHTED_NORMAL")
+        m.keep_sharp = True
+        m.weight = 90
+
+
+def light_copy(ob, ratio, name=None, crease=50):
+    """A decimated twin for the distance. Call after the shading is baked."""
+    c = ob.copy()
+    c.data = ob.data.copy()
+    c.modifiers.clear()
+    c.name = c.data.name = name or ob.name + "_lod"
+    bpy.context.scene.collection.objects.link(c)
+    m = c.modifiers.new("dec", "DECIMATE")
+    m.ratio = ratio
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(c.evaluated_get(dg), preserve_all_data_layers=True, depsgraph=dg)
+    c.modifiers.clear()
+    c.data = me
+    me.name = c.name
+    # collapsing edges loses the creases, so find them again
+    b = bmesh.new()
+    b.from_mesh(me)
+    for e in b.edges:
+        e.smooth = not (len(e.link_faces) == 2 and e.calc_face_angle(0) > math.radians(crease))
+    b.to_mesh(me)
+    b.free()
+    return c
 
 
 def use_gpu():
@@ -425,9 +546,14 @@ def bake_ao(objects, samples=24, distance=0.6, lo=0.28, isolate=True, ground=Fal
         ob.select_set(True)
         bpy.context.view_layer.objects.active = ob
         bpy.ops.object.bake(type="AO", target="VERTEX_COLORS")
-        for d in ca.data:
+        tone = me.attributes.get("tone")
+        for i, d in enumerate(ca.data):
             c = lo + (1 - lo) * min(1.0, d.color[0] * 1.08)
+            if tone:
+                c = min(1.0, c * tone.data[i].value)
             d.color = (c, c, c, 1)
+        if tone:
+            me.attributes.remove(tone)
     for o, h in vis.items():
         o.hide_render = h
     if floor:

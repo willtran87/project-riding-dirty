@@ -18,6 +18,8 @@ export interface Inst {
 }
 
 const CELL = 32;
+const FANS = ['fan_a', 'fan_b', 'fan_c', 'fan_d', 'fan_e', 'fan_f'];
+
 export class Scenery {
   readonly plants = new Map<number, Inst[]>();
   readonly props: Inst[] = [];
@@ -270,7 +272,7 @@ export class Scenery {
       for (let i = 0; i < n; i++) {
         const a = this.beside(s + r.range(-spread, spread), g * (hw + r.range(6.2, 9.6)), 'in');
         if (!this.clear(a.x, a.z, hw + 5.6)) continue;
-        this.prop(r.pick(['fan_a', 'fan_b', 'fan_c']), a.x, a.z, a.yaw + r.range(-0.35, 0.35), { s: r.range(0.92, 1.06), v: r.int(0, 11) });
+        this.prop(r.pick(FANS), a.x, a.z, a.yaw + r.range(-0.35, 0.35), { s: r.range(0.92, 1.06), v: r.int(0, 11) });
       }
     };
     const thick = c.def.id === 'MESA' ? 1.6 : c.def.id === 'QUARRY' ? 1 : 0.45;
@@ -290,8 +292,9 @@ export class Scenery {
       for (let row = 0; row < 7; row++)
         for (let i = 0; i < 15; i++) {
           if (r.next() < 0.3) continue;
-          const lx = -7.4 + i * 1.04 + r.range(-0.15, 0.15), lz = 0.1 - row * 0.86, ly = 0.42 + row * 0.44;
-          this.fans.push({ k: r.pick(['fan_a', 'fan_b', 'fan_c']), v: r.int(0, 11), x: p.x + lx * cs + lz * sn, y: p.y + ly, z: p.z - lx * sn + lz * cs, yaw: p.yaw + r.range(-0.2, 0.2), s: r.range(0.92, 1.04), tilt: 0 });
+          // on the footboard in front of the next bench
+          const lx = -7.4 + i * 1.04 + r.range(-0.15, 0.15), lz = -0.4 - row * 0.85, ly = 0.3 + row * 0.48;
+          this.fans.push({ k: r.pick(FANS), v: r.int(0, 11), x: p.x + lx * cs + lz * sn, y: p.y + ly, z: p.z - lx * sn + lz * cs, yaw: p.yaw + r.range(-0.2, 0.2), s: r.range(0.92, 1.04), tilt: 0 });
         }
     }
   }

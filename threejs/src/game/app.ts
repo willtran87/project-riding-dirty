@@ -168,6 +168,8 @@ export class App {
     if (n !== this.stamp) return;
     this.paddock = new Paddock(this.stage, this.world!, this.profile, this.riders);
     if (first) await this.warm();
+    // a race was started while the menu was being set up
+    if (n !== this.stamp || !this.paddock) return;
     this.paddock.frame(0, false);
     this.state = 'MENU';
     this.audio.intensity(1);

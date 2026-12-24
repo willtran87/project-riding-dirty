@@ -28,15 +28,17 @@ vec3 cell(vec2 uv, float per, float seed) {
   return r;
 }
 float stones(vec2 uv, float per, float seed, float keep) { vec3 c = cell(uv + (vec2(fbm(uv, 8., seed, 3), fbm(uv, 8., seed + 2., 3)) - .5) * .03, per, seed); float r = .16 + .3 * c.z; return step(1. - keep, fract(c.z * 7.31)) * sqrt(max(0., 1. - (c.x / r) * (c.x / r))) * r * 2.; }
+// short bent blades and needles lying every way
 float blades(vec2 uv, float seed) {
   float m = 0.;
-  for (int k = 0; k < 5; k++) {
-    float a = float(k) * 1.2566 + seed; float s = floor(cos(a) * 3. + .5), t = floor(sin(a) * 3. + .5);
-    if (s == 0. && t == 0.) s = 1.;
-    vec2 g = vec2(uv.x * s + uv.y * t, uv.y * s - uv.x * t);
-    vec2 c = g * vec2(24., 4.); c.x += (vn(uv * 12., 12., seed + float(k)) - .5) * 2.;
-    float line = 1. - smoothstep(.0, .34, abs(fract(c.x) - .5) * 2. * .9);
-    m = max(m, line * (.45 + .55 * vn(uv * 24., 24., seed + 3. + float(k))));
+  for (int k = 0; k < 3; k++) {
+    float per = k == 0 ? 25. : k == 1 ? 38. : 54., sd = seed + float(k) * 3.; vec2 p = uv * per, i = floor(p), f = fract(p);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec2 g = vec2(x, y), q = i + g; float a = rnd(q, per, sd) * 6.2832, r = rnd(q, per, sd + 5.);
+      vec2 d = f - g - vec2(rnd(q, per, sd + 1.), rnd(q, per, sd + 2.)), e = vec2(cos(a), sin(a));
+      float u = dot(d, e), v = dot(d, vec2(-e.y, e.x)) + (r - .5) * .6 * u * u;
+      m = max(m, (1. - smoothstep(.01, .075, abs(v))) * (1. - smoothstep(.45, .95, abs(u))) * (.35 + .65 * r));
+    }
   }
   return m;
 }

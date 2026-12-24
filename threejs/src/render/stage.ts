@@ -34,10 +34,11 @@ export class WorldView {
   constructor(readonly world: World, stage: Stage, look: Look, lamps: boolean) {
     const q = stage.quality;
     this.dirt = new THREE.Color(DUST[world.id]);
+    GLOBALS.uDust.value.copy(this.dirt).multiplyScalar(0.85);
     this.ground = new Ground(world.terrain, stage.tex);
     this.ground.lodScale = q.lod;
-    this.flora = new Flora(stage.assets, world.scenery, stage.tex, { a2c: q.msaa > 0, range: q.range, grass: q.grass, shadowFar: q.shadowFar });
-    this.props = new Props(stage.assets, world.scenery, q.crowd);
+    this.flora = new Flora(stage.assets, world.scenery, { a2c: q.msaa > 0, range: q.range, grass: q.grass, shadowFar: q.shadowFar });
+    this.props = new Props(stage.assets, world.scenery, q.crowd, q.lod);
     this.props.lamp.value = look.lamps * 9;
     this.root.add(this.ground.group, this.flora.group, this.props.group);
     this.makeWater(stage.tex);
@@ -100,7 +101,9 @@ export class WorldView {
       const an = (i / n) * 6.283 + r.range(-0.2, 0.2), d = base + r.range(150, 900), x = cx + Math.cos(an) * d, z = cz + Math.sin(an) * d;
       const g = a.nature[r.pick(id === 'MESA' ? ['butte_a', 'butte_b', 'butte_c', 'butte_a'] : ['butte_c', 'butte_c', 'butte_a'])].solid!;
       const o = new THREE.Mesh(g, m), s = r.range(0.75, 1.7) * (id === 'MESA' ? 1 : 0.8);
-      o.scale.set(s * r.range(0.9, 1.3), s, s * r.range(0.9, 1.3));
+      // the quarry sits among worn, low ridges instead of standing cliffs
+      const wide = id === 'MESA' ? 1 : 2.6;
+      o.scale.set(s * wide * r.range(0.9, 1.3), s * (id === 'MESA' ? 1 : 0.6), s * wide * r.range(0.9, 1.3));
       o.rotation.y = r.range(0, 6.28);
       o.position.set(x, T.land(x, z) - 6 * s, z);
       this.root.add(o);
@@ -292,6 +295,7 @@ export class Stage {
     if (this.view) {
       this.view.ground.update(this.camera.position);
       this.view.flora.update(this.camera);
+      this.view.props.update(this.camera.position);
       this.view.updateLamps(focus, sat(this.sky.look.lamps));
     }
     this.fx.update(this.camera);
