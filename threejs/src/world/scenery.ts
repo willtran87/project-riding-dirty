@@ -101,7 +101,7 @@ export class Scenery {
       this.prop(wall, a.x, a.z, a.yaw + r.range(-0.08, 0.08), { v: Math.floor(s / 6) % 2 });
       P.add(a.x, a.z, wall === 'tires' ? 0.36 : 0.62, 0.62, true);
     }
-    // arrow boards round the outside of every sharp corner, turned to whoever is arriving
+    // arrow boards round the outside of every sharp corner, turned to whoever is arriving: one set for each way round
     for (let s = s0, from = -1, turn = 0, peak = 0; s <= s1; s++) {
       const k = s < s1 ? c.sample(c.k, s) : 0, on = Math.abs(k) > 0.014 && (from < 0 || Math.sign(k) === Math.sign(turn));
       if (on) {
@@ -111,9 +111,10 @@ export class Scenery {
         continue;
       }
       if (from >= 0 && Math.abs(turn) > (id === 'PINE' ? 1.2 : 0.7) && peak > 0.022) {
-        const g = -Math.sign(turn), n = Math.abs(turn) > 1.3 && id !== 'PINE' ? 3 : 2, eye = c.pointAt(from - 14, 0, { x: 0, z: 0 });
-        for (let q = 0; q < n; q++) {
-          const at = from + (s - from) * 0.3 + q * 5.2, a = this.beside(at, g * (hw + 6.4), 'in');
+        const g = -Math.sign(turn), n = Math.abs(turn) > 1.3 && id !== 'PINE' ? 3 : 2;
+        for (let i = 0; i < n * 2; i++) {
+          const way = i < n ? 1 : -1, first = way > 0 ? from : s, eye = c.pointAt(first - 14 * way, 0, { x: 0, z: 0 });
+          const at = first + way * ((s - from) * 0.3 + (i % n) * 5.2), a = this.beside(at, g * (hw + 6.4), 'in');
           if (!this.clear(a.x, a.z, hw + 5.4)) continue;
           // clear of the bank it stands behind
           let y = this.terrain.height(a.x, a.z);
@@ -121,8 +122,8 @@ export class Scenery {
             const b = this.beside(at, g * (hw + o), 'in');
             y = Math.max(y, Math.min(y + 1.6, this.terrain.height(b.x, b.z) - 0.3));
           }
-          this.prop('arrow', a.x, a.z, Math.atan2(eye.x - a.x, eye.z - a.z), { v: turn > 0 ? 1 : 0, y, s: 1.3 });
-          P.add(a.x, a.z, 0.8, 1.3, true);
+          this.prop('arrow', a.x, a.z, Math.atan2(eye.x - a.x, eye.z - a.z), { v: (turn * way > 0 ? 1 : 0) + (way > 0 ? 0 : 2), y, s: 1.3 });
+          P.add(a.x, a.z, 0.8, 1.3, true, way);
         }
       }
       from = -1;

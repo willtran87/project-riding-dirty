@@ -1,70 +1,92 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { rng } from '../src/core/math';
-import { Pace } from '../src/render/pace';
+import { inkOn, luminance } from '../src/core/colour';
+import { Pace } from '../src/core/pace';
+import { PALETTES } from '../src/data/career';
 
-/** Plays `sec` seconds on a screen of `hz`, with drawing that takes `draw` seconds at full sharpness and `fixed` at any. */
-function play(p: Pace, sec: number, hz: number, draw: number, fixed = 0, res = 1) {
-  const seen = [res];
-  for (let t = 0; t < sec; ) {
-    const dt = Math.max(1, Math.ceil((fixed + draw * res * res) * hz - 1e-6)) / hz;
+/** Play `secs` on a machine whose frame time depends on the scale. Returns every scale it settled on, in order. */
+function play(p: Pace, secs: number, cost: (scale: number, t: number) => number) {
+  const seen = [p.scale];
+  let low = p.scale;
+  for (let t = 0; t < secs; ) {
+    const dt = cost(p.scale, t);
+    p.frame(dt);
     t += dt;
-    const to = p.frame(dt, res);
-    if (to !== res) seen.push(to);
-    res = to;
+    if (p.scale !== seen[seen.length - 1]) seen.push(p.scale);
+    low = Math.min(low, p.scale);
   }
-  return seen;
+  return { seen, low };
 }
-const rest = (p: Pace, hz: number) => {
-  for (let i = 0; i < 60; i++) p.rest(i % 3 ? 1 / hz : 2 / hz);
-};
+const ms = (x: number) => x / 1000;
+/** Graphics-limited: fixed work plus work per pixel, held to a 60 Hz screen. */
+const gpu = (fixed: number, full: number) => (s: number) => ms(Math.max(1000 / 60, fixed + full * s * s));
 
-describe('how sharp the picture is', () => {
-  it('stays sharp on a machine that keeps up, whatever the screen', () => {
-    for (const hz of [30, 50, 60, 120, 144]) {
+describe('resolution scaling', () => {
+  it('stays at full size while frames are on time', () => {
+    for (const hz of [50, 60, 144]) expect(play(new Pace(), 60, () => 1 / hz).seen).toEqual([1]);
+  });
+  it('shrinks until a slow graphics card keeps up', () => {
+    const p = new Pace();
+    play(p, 8, gpu(4, 24));
+    expect(p.scale).toBeLessThan(0.85);
+    expect(gpu(4, 24)(p.scale)).toBeLessThan(1 / 47);
+  });
+  it('never goes below the smallest size', () => {
+    const p = new Pace();
+    expect(play(p, 60, (s) => ms(20 + 60 * s * s)).low).toBe(0.55);
+  });
+  it('comes back to full size during the race once there is room', () => {
+    const p = new Pace(), heavy = gpu(4, 24), light = gpu(4, 8);
+    play(p, 8, heavy);
+    expect(p.scale).toBeLessThan(1);
+    play(p, 30, light);
+    expect(p.scale).toBe(1);
+  });
+  it('gives sharpness back when it buys nothing: a busy processor, or a screen capped at 30', () => {
+    for (const cost of [ms(28), 1 / 30]) {
       const p = new Pace();
-      rest(p, hz);
-      expect(play(p, 60, hz, 0.005), `${hz} Hz`).toEqual([1]);
+      let full = 0, all = 0;
+      play(p, 120, (s) => ((all += cost), s === 1 && (full += cost), cost));
+      expect(p.scale).toBe(1);
+      expect(full / all).toBeGreaterThan(0.94);
     }
   });
-  it('gives up pixels on a machine that cannot, and stops once it can', () => {
+  it('never touches the picture on a screen it has seen capped at 30', () => {
     const p = new Pace();
-    rest(p, 60);
-    const seen = play(p, 60, 60, 0.024);
-    expect(seen.length).toBeGreaterThan(1);
-    expect(seen.at(-1)).toBeLessThan(0.85);
-    expect(seen.at(-1)).toBeGreaterThan(0.6);
+    // loading makes most frames late, and a few very late
+    for (let i = 0; i < 80; i++) p.rest(i % 5 === 0 ? 1 / 30 : i % 7 === 0 ? 0.3 : 0.05);
+    expect(play(p, 120, () => 1 / 30).seen).toEqual([1]);
+    // it still helps when even that is too much
+    play(p, 8, (s) => ms(Math.max(1000 / 30, 6 + 50 * s * s)));
+    expect(p.scale).toBeLessThan(0.85);
   });
-  it('stays low when that helps but is not enough', () => {
+  it('notices when the window moves to a quicker screen', () => {
     const p = new Pace();
-    rest(p, 60);
-    expect(play(p, 60, 60, 0.09).at(-1)).toBeCloseTo(0.55);
+    for (let i = 0; i < 24; i++) p.rest(1 / 30);
+    play(p, 5, () => 1 / 60);
+    play(p, 8, gpu(4, 24));
+    expect(p.scale).toBeLessThan(0.85);
   });
-  it('goes back to sharp for good when drawing less changed nothing', () => {
-    // a slow screen nobody measured, and a machine busy with something else
-    expect(play(new Pace(), 120, 30, 0.005).slice(-2)).toEqual([0.55, 1]);
-    expect(play(new Pace(), 120, 60, 0.002, 0.03).slice(-2)).toEqual([0.55, 1]);
+  it('does not keep hunting when only one size fits', () => {
+    const p = new Pace();
+    play(p, 20, gpu(4, 24));
+    expect(play(p, 180, gpu(4, 24)).seen.length).toBeLessThan(12);
   });
-  it('tries only once when other programs are hogging the machine', () => {
-    const p = new Pace(), r = rng(4);
-    rest(p, 30);
-    let res = 1, changes = 0, sharp = 0;
-    for (let t = 0; t < 90; ) {
-      const k = r.next(), dt = (k < 0.45 ? 1 : k < 0.94 ? 2 : 5) / 30, to = p.frame(dt, res);
-      t += dt;
-      changes += Number(to !== res);
-      res = to;
-      if (res === 1) sharp += dt;
+  it('ignores hitches', () => {
+    const p = new Pace();
+    for (let i = 0; i < 6000; i++) p.frame(i % 90 ? 1 / 60 : 0.4);
+    expect(p.scale).toBe(1);
+  });
+});
+
+describe('colour sums', () => {
+  it('match three.js', () => {
+    const list = [...Object.values(PALETTES).flatMap((p) => Object.values(p)).filter((v): v is string => /^#[0-9a-f]{6}$/i.test(String(v))), '#000000', '#ffffff', '#010203'];
+    expect(list.length).toBeGreaterThan(8);
+    for (const h of list) {
+      const c = new THREE.Color(h);
+      expect(luminance(h)).toBeCloseTo(0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b, 6);
     }
-    expect(changes).toBeLessThan(8);
-    expect(sharp).toBeGreaterThan(60);
-    // and once they are done it is a 30 Hz screen again, not a slow machine
-    expect(play(p, 60, 30, 0.005, 0, res)).toEqual([res]);
-  });
-  it('notices a move from a slow screen to a fast one', () => {
-    const p = new Pace();
-    rest(p, 30);
-    play(p, 10, 30, 0.005);
-    play(p, 1, 60, 0.005);
-    expect(play(p, 60, 60, 0.024).at(-1)).toBeLessThan(0.85);
+    expect([inkOn('#ffffff'), inkOn('#000000'), luminance(undefined)]).toEqual(['#15191f', '#f6f4ec', 1]);
   });
 });

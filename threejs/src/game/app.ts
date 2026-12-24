@@ -104,7 +104,7 @@ export class App {
     this.hud.units = s.units;
   }
   setQuality() {
-    this.stage.res = 1;
+    this.stage.pace.reset();
     this.stage.setQuality(this.quality());
     // ground, plants and crowd density are fixed when a scene is built
     if (this.state === 'MENU') void this.toMenu(true);
@@ -154,6 +154,7 @@ export class App {
       if (n !== this.stamp) return;
       if (!p.hintsSeen.includes(SEEN)) p.hintsSeen.push(SEEN);
       this.save();
+      this.stage.pace.settle();
       this.state = 'FILM';
       const played = film.play();
       this.ui.close();
@@ -268,7 +269,7 @@ export class App {
 
   private begin(ev: EventDef) {
     const p = this.profile, s = p.settings, L = ev.lesson, mesa = ['HEAT', 'LCQ', 'MAIN'].includes(ev.format);
-    this.stage.res = Math.min(1, this.stage.res + 0.12);
+    this.stage.pace.settle();
     this.session = new Session(this.stage, this.world!, p, this.input, this.audio, this.hud, {
       event: ev, spec: buildSpec(p.bike, p.fitted[p.bike] ?? [], p.setup, ASSIST[s.assist], L?.manual ?? s.manual), level: s.level, name: p.name, number: p.number,
       gatePick: mesa && p.weekend.gate !== null ? p.weekend.gate : 6, seed: this.seed++, wetTires: (p.fitted[p.bike] ?? []).includes('MUD_TIRES'), feuds: p.feuds,
@@ -423,11 +424,11 @@ export class App {
       this.input.poll(dt);
       if (this.session && (this.state === 'RACE' || this.state === 'RESULT' || this.state === 'REPLAY' || this.state === 'PHOTO')) {
         this.session.frame(dt);
-        if (this.state === 'RACE' && !this.session.paused) this.stage.adapt(dt);
+        if (this.state === 'RACE' && !this.session.paused) this.stage.pace.frame(dt);
         if (this.state === 'REPLAY') this.ui.replayTick();
       } else if (this.state === 'FILM') {
         this.film?.frame(dt);
-        this.stage.adapt(dt);
+        this.stage.pace.frame(dt);
       } else if (this.state === 'MENU' && this.paddock) this.paddock.frame(dt, this.profile.settings.motion);
       else if (this.state === 'LOADING') this.stage.pace.rest(dt);
     };

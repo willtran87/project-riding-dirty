@@ -1,7 +1,8 @@
+import { inkOn } from '../core/colour';
 import { clamp } from '../core/math';
 import { BIKES, PALETTES, PARTS, RIDERS, SETUPS, SPONSORS, type Palette } from '../data/career';
 import { fixCustom, type CustomRace } from '../data/events';
-import { inkOn, type DecalId, type Livery, type SponsorId } from '../render/livery';
+import type { DecalId, Livery, SponsorId } from '../render/livery';
 import type { QualityId } from '../render/post';
 import { Ghost } from '../sim/ghost';
 import { DEFAULT_BINDS, type Action } from './input';

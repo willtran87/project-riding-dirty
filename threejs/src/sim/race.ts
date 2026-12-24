@@ -168,6 +168,7 @@ export class Race {
     this.r = rng(opt.seed);
     this.rk = rng((opt.seed ^ 0x6b1c5) >>> 0);
     this.dir = ev.reverse ? -1 : 1;
+    if (colliders) colliders.way = ev.reverse ? -1 : 1;
     this.totalLaps = c.closed ? ev.laps : 1;
     const L = ev.lesson;
     this.lapLength = L ? L.s1 - L.s0 : c.closed ? c.length : c.finishS - c.startS;
@@ -869,6 +870,23 @@ export class Race {
   }
 
   /** 3 gold, 2 silver, 1 bronze, 0 nothing. */
+  /** Next medal to go for in an event decided by points or the clock, and what it takes. Null when places decide it or nothing is left to win. */
+  goal(): { medal: 1 | 2 | 3; at: number } | null {
+    const ev = this.opt.event, [gold, silver, bronze] = ev.medals, P = this.player;
+    if (ev.medalBy === 'place' || ev.custom || P.finish !== null || this.goalDone) return null;
+    // the clock only runs down, so there it is the best medal still within reach; points and laps work up from bronze
+    if (ev.medalBy === 'time') return this.time <= gold ? { medal: 3, at: gold } : this.time <= silver ? { medal: 2, at: silver } : this.time <= bronze ? { medal: 1, at: bronze } : null;
+    const v = ev.medalBy === 'score' ? this.style.score : -(P.best ?? 1e9), k = ev.medalBy === 'score' ? 1 : -1;
+    return v < bronze * k ? { medal: 1, at: bronze } : v < silver * k ? { medal: 2, at: silver } : v < gold * k ? { medal: 3, at: gold } : null;
+  }
+  /** Riders not knocked out of an elimination race. */
+  get left() {
+    return this.entrants.filter((e) => !e.out).length;
+  }
+  /** Last in an elimination race, so out at the line unless something changes. */
+  get doomed() {
+    return this.opt.event.format === 'ELIMINATION' && this.time > 5 && this.state === 'RUN' && !this.player.out && this.player.finish === null && this.player.place === this.left;
+  }
   medal(): number {
     const ev = this.opt.event, P = this.player;
     if (this.aborted) return 0;

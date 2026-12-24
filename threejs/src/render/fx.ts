@@ -30,13 +30,16 @@ varying vec2 vUv; varying vec4 vC; varying float vK; varying float vFog; varying
 void main() {
   float age = uTime - aP.w, t = age / aV.w;
   if (t < 0. || t >= 1.) { gl_Position = vec4(2., 2., 2., 1.); return; }
-  float drag = aD.y < .5 ? 2.2 : .45;
+  // 0 dust, 1 lumps of soil, 2 scraps of paper
+  bool paper = aD.y > 1.5;
+  float drag = aD.y < .5 ? 2.2 : paper ? 1.5 : .45;
   vec3 p = aP.xyz + aV.xyz * (1. - exp(-drag * age)) / drag;
-  p.y += aD.y < .5 ? aD.w * age : -.5 * aD.w * age * age;
+  p.y += aD.y < .5 ? aD.w * age : paper ? -aD.w * age * age / (age + .7) : -.5 * aD.w * age * age;
+  if (paper) p.xz += vec2(sin(age * 4.3 + aD.z * 40.), cos(age * 3.7 + aD.z * 61.)) * .16 * min(age, 1.) + vec2(.9, .45) * uWind * age * .5;
   if (aD.y < .5) p.xz += vec2(.9, .45) * uWind * age;
   float size = mix(aC.w, aD.x, aD.y < .5 ? sqrt(t) : 0.);
   float rot = aD.z * 6.28 + (aD.y < .5 ? (aD.z - .5) * age * 1.2 : age * 14. * (aD.z - .5));
-  vec2 q = position.xy; q = mat2(cos(rot), sin(rot), -sin(rot), cos(rot)) * q;
+  vec2 q = position.xy; if (paper) q *= vec2(.6, cos(age * 12. * (.6 + aD.z) + aD.z * 40.)); q = mat2(cos(rot), sin(rot), -sin(rot), cos(rot)) * q;
   vec3 w = p + (uRight * q.x + uUp * q.y) * size;
   // height over the ground it came from, as a share of its own size: hides where the card cuts the dirt
   vLift = (w.y - aP.y + .12) / max(size * .42, .1);
@@ -53,6 +56,10 @@ uniform sampler2D uTex; uniform vec3 uLit, uAmb, fogColor; uniform float fogDens
 varying vec2 vUv; varying vec4 vC; varying float vK; varying float vFog; varying float vSeed; varying float vLift;
 void main() {
   float f = 1. - exp(-fogDensity * fogDensity * vFog * vFog);
+  if (vK > 1.5) {
+    gl_FragColor = vec4(mix(vC.rgb * (uAmb + uLit), fogColor, f), 1.);
+    return;
+  }
   if (vK > .5) {
     // a lump of soil: an uneven outline, lit as if it were round
     vec2 q = (fract(vUv * 2.) - .5) * 2.; float an = atan(q.y, q.x), r = length(q) * (1.18 + .13 * sin(an * 2. + vSeed * 20.) + .09 * sin(an * 5. + vSeed * 47.) + .05 * sin(an * 9. + vSeed * 91.));
@@ -314,6 +321,16 @@ export class Fx {
     }
   }
 
+  /** One cannon's worth of paper for this frame, thrown up from p and in over the track along (sx, sz). */
+  confetti(p: THREE.Vector3, sx: number, sz: number, dt: number) {
+    const j = () => (Math.random() - 0.5) * 5;
+    for (let i = 230 * dt * Math.max(0.4, this.density) + Math.random(); i >= 1; i--) {
+      const k = 1 + Math.random() * 9;
+      this.c.set(PAPER[Math.floor(Math.random() * PAPER.length)]);
+      this.clods.emit(p.x, p.y, p.z, sx * k + j(), 6 + Math.random() * 11, sz * k + j(), 3 + Math.random() * 2, this.c, 0.1 + Math.random() * 0.09, 0, 2, 1.7 + Math.random());
+    }
+  }
+
   splash(p: THREE.Vector3, power: number) {
     const n = Math.round(40 * power * this.density);
     this.c.set(0xbfd0d4);
@@ -357,3 +374,4 @@ export class Fx {
   }
 }
 const WHITE = new THREE.Color(1, 1, 1);
+const PAPER = [0xe4322b, 0xffc61a, 0xf6f4ec, 0x1f5fd6, 0x35d0ba];
