@@ -4,6 +4,7 @@ import { damp, lerp, sat, smooth } from '../core/math';
 import { BikeView } from '../render/bikeview';
 import { CAM_MODES, CameraRig, type CamMode } from '../render/camera';
 import { solidMaterial } from '../render/flora';
+import { Headlights } from '../render/headlights';
 import { lookFor, type Look } from '../render/sky';
 import type { Stage } from '../render/stage';
 import type { World } from '../world/loader';
@@ -62,6 +63,8 @@ export class Session {
   private readonly prevX: number[] = [];
   private readonly lapSplits: number[] = [];
   private readonly props = new THREE.Group();
+  /** Lights on the bikes, for a trail at night. */
+  private readonly heads: Headlights | null = null;
   private readonly crates: THREE.Object3D[] = [];
   private readonly focusV = new THREE.Vector3();
   private readonly mats: THREE.Material[] = [];
@@ -93,6 +96,10 @@ export class Session {
     if (this.ghost) {
       this.ghostView = new BikeView(stage.assets, playerLivery(profile), { ghost: true, texSize: 256 });
       stage.scene.add(this.ghostView.root);
+    }
+    if (this.looks[0].stars > 0.5 && world.id !== 'MESA') {
+      this.heads = new Headlights(this.views.length);
+      stage.scene.add(this.heads.mesh);
     }
     this.buildCrates();
     stage.scene.add(this.props);
@@ -348,6 +355,12 @@ export class Session {
     }
     this.drawGhost(sdt);
     this.weather(dt);
+    if (this.heads) {
+      this.heads.update(this.shown, (i) => this.views[i].root.visible && !this.views[i].thrown, this.looks[0].fogD, innerHeight);
+      // the bike the camera is on comes first: its headlight is the real one
+      stage.view!.beams = this.heads.beams.filter((_, i) => i !== this.focus);
+      stage.view!.beams.unshift(this.heads.beams[this.focus]);
+    }
     const me = this.shown[this.focus];
     this.focusV.set(me[P.X], me[P.Y], me[P.Z]);
     for (const c of this.crates) c.children[0].rotation.y += dt * 0.9;
@@ -568,6 +581,11 @@ export class Session {
       this.ghostView.dispose();
     }
     s.remove(this.props);
+    if (this.heads) {
+      s.remove(this.heads.mesh);
+      this.heads.dispose();
+      if (this.stage.view) this.stage.view.beams = [];
+    }
     this.mats.forEach((m) => m.dispose());
     this.stage.flash = this.stage.speedBlur = 0;
     this.audio.riding(false);

@@ -7,7 +7,7 @@ import type { Settings } from '../game/save';
 import { FLOW_COST } from '../sim/bike';
 import { POSE as P, type Pose } from '../sim/pose';
 import { LAUNCH_BAND, type Entrant, type RaceEvent, type Tone } from '../sim/race';
-import { fitMap, h, mapPath, ridersOff, WEATHER, type MapFit } from './dom';
+import { fitMap, h, mapPath, ridersOff, weatherName, type MapFit } from './dom';
 import { TouchPad } from './touch';
 
 const FLOW_NAME = { SURGE: 'Surge', RAIL: 'Rail', COMPOSE: 'Compose' };
@@ -36,6 +36,11 @@ export class Hud {
   private readonly time = h('div.h-clock');
   private readonly lap = h('div.h-lap');
   private readonly delta = h('div.h-delta');
+  private readonly goalIcon = h('i.medal');
+  private readonly goalText = h('span');
+  /** The medal to go for, or a warning that you are about to be knocked out. */
+  private readonly goal = h('div.h-goal', this.goalIcon, this.goalText);
+  private won = 0;
   private readonly speed = h('b');
   private readonly unit = h('span');
   private readonly gear = h('i');
@@ -85,7 +90,7 @@ export class Hud {
     this.map.className = 'h-map';
     this.map.width = this.map.height = 320;
     this.root.append(...this.madTags, this.kickTag, this.title,
-      h('div.h-tl', this.plate, h('div.h-gaps', this.ahead, this.behind)), h('div.h-tr', this.time, this.lap, this.delta), this.map,
+      h('div.h-tl', this.plate, h('div.h-gaps', this.ahead, this.behind)), h('div.h-tr', this.time, this.lap, this.goal, this.delta), this.map,
       h('div.h-br', h('div.h-speed', this.gear, this.speed, this.unit), this.rpm, this.flowBox), this.board, this.trick, this.launch, this.balance, this.task, this.arrow, this.hint, this.touch.root,
     );
     parent.append(this.root, this.live);
@@ -122,8 +127,10 @@ export class Hud {
     this.arrow.hidden = ev.format !== 'SALVAGE';
     this.launch.hidden = s.race.state !== 'GATE';
     this.set(this.title.firstChild as Element, ev.name);
-    const wx = s.race.weathers;
-    this.set(this.title.lastChild as Element, [TRACKS[ev.track].name + (ev.reverse ? ' backwards' : ''), s.race.totalLaps > 1 ? `${s.race.totalLaps} laps` : ev.duration ? `${ev.duration} seconds` : '', wx.length > 1 ? 'changing weather' : WEATHER[wx[0]].toLowerCase()].filter(Boolean).join(', '));
+    const wx = s.race.weathers, where = TRACKS[ev.track].name + (ev.reverse ? ' backwards' : '');
+    const about = [where === ev.name ? '' : where, s.race.totalLaps > 1 ? `${s.race.totalLaps} laps` : ev.duration ? `${ev.duration} seconds` : '', s.race.solo ? '' : `${s.race.entrants.length} riders`, wx.length > 1 ? 'changing weather' : weatherName(wx[0], ev.track).toLowerCase()].filter(Boolean).join(', ');
+    this.won = 0;
+    this.set(this.title.lastChild as Element, about[0].toUpperCase() + about.slice(1));
     this.on(this.root, 'pre', s.race.state === 'GATE');
     this.taskKey = '';
     this.buildTask(s);
@@ -267,7 +274,8 @@ export class Hud {
     this.tags(s);
     if (!r.solo) {
       this.set(this.place, String(me.place));
-      this.set(this.of, `of ${r.entrants.length}`);
+      this.set(this.of, `of ${ev.format === 'ELIMINATION' && !me.out ? r.left : r.entrants.length}`);
+      this.on(this.plate, 'doomed', r.doomed);
       this.on(this.plate, 'lead', me.place === 1);
       this.gapT -= dt;
       if (this.gapT <= 0) {
@@ -289,6 +297,19 @@ export class Hud {
     else if (ev.format === 'TAKEDOWN') this.set(this.lap, ridersOff(me.downs));
     else if (ev.format === 'SALVAGE') this.set(this.lap, `${r.crates.filter((c) => c.got).length} of ${r.crates.length} crates`);
     else if (r.totalLaps > 1) this.set(this.lap, `Lap ${me.lap} of ${r.totalLaps}`);
+    const goal = r.goal();
+    this.on(this.root, 'aim', !!goal || r.doomed);
+    this.on(this.goal, 'bad', r.doomed);
+    if (goal) {
+      this.set(this.goalText, `${['Bronze', 'Silver', 'Gold'][goal.medal - 1]} ${ev.medalBy === 'score' ? `at ${goal.at.toLocaleString('en')}` : `under ${formatTime(goal.at, 1)}`}`);
+      for (const m of [1, 2, 3]) this.on(this.goalIcon, `m${m}`, m === goal.medal);
+    } else if (r.doomed) this.set(this.goalText, 'Last at the line is out');
+    if (ev.medalBy === 'score') {
+      // points only go up, so a medal passed is a medal won
+      const won = ev.medals.filter((m) => r.style.score >= m).length;
+      if (won > this.won) this.say({ text: ['Bronze', 'Silver', 'Gold'][won - 1], sub: goal ? `Next: ${goal.at.toLocaleString('en')}` : 'Top medal won', tone: 'good', hold: 1.8, prio: 3 });
+      this.won = won;
+    }
     const d = s.ghostDelta;
     this.set(this.delta, d === null || me.finish !== null ? (me.best && ev.medalBy === 'lap' ? `Best ${formatTime(me.best)}` : '') : `${d < 0 ? '−' : '+'}${Math.abs(d).toFixed(2)}`);
     this.on(this.delta, 'fast', d !== null && d < 0);
