@@ -156,6 +156,7 @@ export class App {
         ahead: (track, look) => void this.loader.ground(track, sunOf(look)),
       }, (screen = new FilmUi(this.root, () => film.skip()))));
       await film.load();
+      this.audio.prepare();
       if (boot) await this.ui.pressStart();
       if (n !== this.stamp) return;
       if (!p.hintsSeen.includes(id)) p.hintsSeen.push(id);
@@ -238,7 +239,7 @@ export class App {
     }
     if (n !== this.stamp) return;
     this.paddock = new Paddock(this.stage, this.world!, this.profile, this.riders);
-    if (first) await this.warm();
+    if (first) await Promise.all([this.warm(), this.stage.send(this.paddock.pictures)]);
     // a race was started while the menu was being set up
     if (n !== this.stamp || !this.paddock) return;
     this.paddock.frame(0, false);
@@ -246,6 +247,7 @@ export class App {
     this.audio.intensity(1);
     this.stage.fx.marks.clear();
     open();
+    this.audio.prepare();
     void this.lookAhead(n);
   }
 
@@ -269,7 +271,7 @@ export class App {
       if (n !== this.stamp) return;
     } else if (many) this.stage.setLook(lookFor(ev.track, first));
     this.begin(ev);
-    if (!quick) await this.warm();
+    await Promise.all([quick || this.warm(), this.stage.send(this.session!.pictures)]);
     if (n !== this.stamp) return;
     // the first frame uploads everything, so draw it before the loading screen goes
     this.session!.frame(0);

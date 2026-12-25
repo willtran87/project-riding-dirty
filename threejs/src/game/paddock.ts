@@ -44,6 +44,9 @@ export class Paddock {
     this.yaw = this.items[0].p[P.YAW] + 2.55;
   }
 
+  get pictures() {
+    return this.items.flatMap(({ v }) => v.pictures);
+  }
   repaint(p: Profile) {
     this.cache.get('PLAYER')?.setLivery(playerLivery(p));
   }

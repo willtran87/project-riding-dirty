@@ -21,10 +21,11 @@ export function precompile(r: THREE.WebGLRenderer, mats: Iterable<THREE.Material
   return compileFor(r, s, cam, target);
 }
 
-function compileFor(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, target: THREE.WebGLRenderTarget | null) {
+/** `lit` is the scene whose lights and fog fall on these things, when they are not a whole scene themselves. */
+function compileFor(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, target: THREE.WebGLRenderTarget | null, lit: THREE.Scene | null = null) {
   const prev = r.getRenderTarget();
   r.setRenderTarget(target);
-  const done = r.compileAsync(scene, camera);
+  const done = r.compileAsync(scene, camera, lit);
   r.setRenderTarget(prev);
   return done.then(() => undefined, () => undefined);
 }
@@ -51,7 +52,10 @@ export async function compileScene(r: THREE.WebGLRenderer, scene: THREE.Scene, c
   const fog = scene.fog;
   scene.fog = null;
   for (const [m, mat] of casters) m.material = shadowTwin(mat as THREE.MeshStandardMaterial);
-  jobs.push(compileFor(r, scene, camera, target));
+  // only what throws one: the rest would be compiled a second time, without fog, and never drawn like that
+  const some = new THREE.Scene();
+  some.children = casters.map(([m]) => m);
+  jobs.push(compileFor(r, some, camera, target, scene));
   scene.fog = fog;
   for (const [m, mat] of casters) m.material = mat;
   keepPrograms(r);

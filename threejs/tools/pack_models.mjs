@@ -3,7 +3,7 @@
 // Positions and texture coordinates become 16-bit steps across each part, shading one byte, normals one or two bytes.
 // Triangles are put in an order that is quick to draw where that saves work (src/render/reorder.ts), the shapes stay as they were.
 // Every column is then stored as differences, split into byte planes, and the whole file is gzipped.
-// src/render/unpack.ts undoes all of it.
+// src/render/unpack.ts and models.ts undo all of it.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { reorder, vertexCost } from '../src/render/reorder.ts';

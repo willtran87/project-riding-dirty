@@ -65,11 +65,21 @@ export class FilmPlayer {
   async load() {
     const { file, acts: [first] } = this.script, [reel] = await Promise.all([fetchReel(file), this.place(first)]);
     this.reel = reel;
+    await this.dress(first);
     this.warmUp(first);
   }
   private async place(a: Act) {
     this.world = await this.host.scene(a.track, a.look);
     this.dirt = new Dirt(this.host.stage, this.world);
+  }
+  /** Paint the riders of an act and send their pictures ahead, one rider at a time so that Skip still answers. */
+  private async dress(a: Act) {
+    for (const id of new Set(a.shots.flatMap((s) => this.reel[s.take].cast))) {
+      const known = this.host.riders.has(id);
+      await this.host.stage.send(this.view(id).pictures);
+      if (!known) await new Promise((r) => setTimeout(r, 12));
+      if (this.over) return;
+    }
   }
   /** Draw each act once behind the black, so its first frame is not a slow one. */
   private warmUp(a: Act) {
@@ -134,12 +144,7 @@ export class FilmPlayer {
     await this.wait(first ? 0 : BEAT);
     if (!first) {
       if (a.track !== this.world.id) await this.place(a);
-      // one painter at a time, so Skip still answers
-      for (const id of new Set(a.shots.flatMap((s) => this.reel[s.take].cast))) if (!this.host.riders.has(id)) {
-        this.view(id);
-        await new Promise((r) => setTimeout(r, 12));
-        if (this.over) return;
-      }
+      await this.dress(a);
       if (!this.over) this.warmUp(a);
       this.act = null;
     }

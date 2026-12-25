@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { RIDER_LAYER, SunShadow } from '../src/render/sunshadow';
+import { RIDER_LAYER, SHADOW_LAYER, SunShadow } from '../src/render/sunshadow';
 
-const SCENERY = 1, RIDERS = 1 << RIDER_LAYER, ALL = SCENERY | RIDERS;
+const SCENERY = 1 | (1 << SHADOW_LAYER), RIDERS = 1 << RIDER_LAYER, ALL = SCENERY | RIDERS;
 
 function setup(maps: 1 | 2, reach: number) {
   let copies = 0;

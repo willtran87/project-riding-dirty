@@ -1,18 +1,28 @@
 import * as THREE from 'three';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { inSlices } from '../src/core/slices';
-import type { Assets, PropAsset } from '../src/render/assets';
+import { geometry, type Assets, type PropAsset } from '../src/render/assets';
 import { patchChunks } from '../src/render/chunks';
 import { Batch } from '../src/render/flora';
 import { blocksOf, Ground, joinTiles, lodIndices } from '../src/render/ground';
 import type { GroundTex } from '../src/render/groundtex';
-import { chunkSize, gatePlate, Props, signJobs } from '../src/render/props';
+import { gatePlate, Props, signJobs } from '../src/render/props';
 import { seeThrough, shortcut } from '../src/render/seethrough';
+import { instMatrix } from '../src/render/flora';
+import { joinLod, type Shape } from '../src/render/models';
 import { shadowKind } from '../src/render/shadowmats';
+import { shadowOf, shapeOf } from '../src/render/shadowshapes';
 import { Sky } from '../src/render/sky';
 import { Still } from '../src/render/still';
+import { SHADOW_LAYER } from '../src/render/sunshadow';
 import { CN, FN, TILE } from '../src/world/terrain';
 import { world } from './helpers';
+
+/** A model with a light version, as they come out of the files. */
+const twoFold = (...both: [THREE.BufferGeometry, THREE.BufferGeometry]) => {
+  const [hi, lo] = both.map((g): Shape => ({ at: { position: [g.getAttribute('position').array as Float32Array<ArrayBuffer>, 3], normal: [g.getAttribute('normal').array as Float32Array<ArrayBuffer>, 3] }, idx: g.index!.array as Uint16Array<ArrayBuffer>, box: [], ball: [] }));
+  return geometry(joinLod(hi, lo));
+};
 
 const box = () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
 
@@ -124,6 +134,14 @@ describe('ground tiles', () => {
     for (const b of blocks) expect(Math.max(...b.map((t) => Math.hypot(t.x - b[0].x, t.z - b[0].z)))).toBeLessThan(TILE * 1.5);
   });
 
+  it('are drawn after what stands on them, so that nothing hidden is coloured in', () => {
+    const g = new Ground(world('MESA').terrain, {} as GroundTex);
+    g.fill({ tiles: [tile(0, 0, 1)], far: { ...tile(TILE, 0, 1), idx: new Uint16Array(3) } } as unknown as Parameters<Ground['fill']>[0]);
+    expect(g.group.children.length).toBe(2);
+    // everything else solid is at 0, where three puts it
+    for (const m of g.group.children) expect(m.renderOrder).toBeGreaterThan(0);
+  });
+
   it('go to the graphics card one at a time, nearest first, before they come into view', () => {
     const g = new Ground(world('MESA').terrain, {} as GroundTex), eye = new THREE.Vector3(TILE, 0, TILE), tiles = [0, 4, 8, 12].map((k) => tile(k * TILE, 0, 1));
     g.fill({ tiles, far: null } as unknown as Parameters<Ground['fill']>[0]);
@@ -218,6 +236,39 @@ describe('long jobs', () => {
   });
 });
 
+describe('shadow shapes', () => {
+  /** Triangles by where their corners are, turned to start at the same one so that only the way round counts. */
+  const faces = (at: (k: number) => string, n: number) => Array.from({ length: n / 3 }, (_, t) => {
+    const c = [0, 1, 2].map((k) => at(t * 3 + k)), s = c.indexOf([...c].sort()[0]);
+    return [c[s], c[(s + 1) % 3], c[(s + 2) % 3]].join(' ');
+  }).sort();
+  const where = (g: THREE.BufferGeometry, M = new THREE.Matrix4(), start = 0) => (k: number) => {
+    const i = g.index ? g.index.getX(start + k) : start + k;
+    return new THREE.Vector3().fromBufferAttribute(g.getAttribute('position') as THREE.BufferAttribute, i).applyMatrix4(M).toArray().map((x) => (Math.round(x * 1e3) / 1e3 + 0).toFixed(3)).join();
+  };
+
+  it('keep every triangle of the light version and share its corners', () => {
+    const full = new THREE.SphereGeometry(1, 12, 8), lite = new THREE.BoxGeometry(1, 2, 3), g = twoFold(full, lite), s = shapeOf(g);
+    expect(s.pos.length / 3, 'a box has eight corners, whatever its shading').toBe(8);
+    expect(shapeOf(g), 'worked out once').toBe(s);
+    const as = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(s.pos, 3)).setIndex(new THREE.BufferAttribute(s.idx, 1));
+    expect(faces(where(as), s.idx.length)).toEqual(faces(where(lite), 36));
+  });
+
+  it('read models without a list of corners', () => {
+    const loose = new THREE.BoxGeometry(1, 2, 3).toNonIndexed(), s = shapeOf(loose);
+    expect([s.pos.length / 3, s.idx.length]).toEqual([8, 36]);
+  });
+
+  it('are put where the props stand, with sheets solid from both sides', () => {
+    const a = new THREE.BoxGeometry(1, 2, 3), b = new THREE.PlaneGeometry(2, 1), A = new THREE.Matrix4().makeRotationY(1).setPosition(5, 6, 7), B = new THREE.Matrix4().makeScale(2, 2, 2).setPosition(-3, 0, 1), C = new THREE.Matrix4().makeRotationX(0.5);
+    const g = shadowOf([{ shape: shapeOf(a), mats: new Float32Array([...A.elements, ...B.elements]), both: false }, { shape: shapeOf(b), mats: new Float32Array(C.elements), both: true }]);
+    const back = (k: number) => where(b, C)(5 - k);
+    expect(faces(where(g), g.index!.count)).toEqual([...faces(where(a, A), 36), ...faces(where(a, B), 36), ...faces(where(b, C), 6), ...faces(back, 6)].sort());
+    expect(g.boundingSphere!.containsPoint(new THREE.Vector3(5, 6, 7))).toBe(true);
+  });
+});
+
 describe('props', () => {
   // the drawing tools of a canvas, doing nothing
   const pen: unknown = new Proxy(() => undefined, { get: (_, k) => (k === 'width' ? 10 : k === Symbol.toPrimitive ? () => 0 : pen), apply: () => pen, set: () => true });
@@ -225,8 +276,10 @@ describe('props', () => {
   afterAll(() => void vi.unstubAllGlobals());
 
   const part = (x: number, y: number) => new THREE.BoxGeometry(x, y, 0.1).translate(0, y / 2, 0);
+  /** These have a light version as well: a plain box in place of one with more corners. */
+  const LIGHT = ['tuffblock', 'banner', 'fan_a', 'van'];
   const PRINTED = ['tuffblock', 'banner', 'flag', 'gate_bar', 'board', 'arrow', 'canopy', 'gantry', 'arch', 'grandstand', 'tower', 'van'];
-  const props = new Proxy({} as Record<string, PropAsset>, { get: (o, k: string) => (o[k] ??= { solid: part(1, 1), vinyl: PRINTED.includes(k) ? part(0.6, 0.4) : null, shirt: false, size: new THREE.Vector3(1, 1, 0.1) }) });
+  const props = new Proxy({} as Record<string, PropAsset>, { get: (o, k: string) => (o[k] ??= { solid: LIGHT.includes(k) ? twoFold(new THREE.BoxGeometry(1, 1, 0.1, 3, 3).translate(0, 0.5, 0), part(1, 1)) : part(1, 1), vinyl: PRINTED.includes(k) ? part(0.6, 0.4) : null, shirt: false, size: new THREE.Vector3(1, 1, 0.1) }) });
   const make = (track: 'QUARRY' | 'PINE') => new Props({ props } as unknown as Assets, world(track).scenery, 1);
   /** Corners of everything on show called `name`, in the world. */
   const corners = (p: Props, name: string) => {
@@ -239,10 +292,35 @@ describe('props', () => {
     return out.sort();
   };
 
+  const from = (at: number[], to: number[]) => {
+    const c = new THREE.PerspectiveCamera(62, 16 / 9, 0.12, 9000);
+    c.position.fromArray(at);
+    c.lookAt(to[0], to[1], to[2]);
+    c.updateMatrixWorld();
+    return c;
+  };
+  const instanced = (p: Props) => (p.group.children as THREE.InstancedMesh[]).filter((m) => m.isInstancedMesh);
+  /** What is on its way to the screen. */
+  const up = (p: Props) => instanced(p).filter((m) => m.visible);
+  /** The light version is the second half of a model's corners, and is picked just before it is drawn. */
+  const isLight = (m: THREE.InstancedMesh) => {
+    if (!m.geometry.userData.lod) return false;
+    (m.onBeforeRender as () => void)();
+    return m.geometry.drawRange.start > 0;
+  };
+  const spot = (e: ArrayLike<number>, o = 0) => [12, 13, 14].map((k) => Math.fround(e[o + k]).toFixed(2)).join();
+  /** Two places on the track, 40 m apart: where the camera is, and what it looks at. */
+  const VIEWS = (track: 'QUARRY' | 'PINE') => [0, 0.21, 0.4, 0.63, 0.8].map((f) => {
+    const { course: c, terrain: T } = world(track), p = [0, 40].map((d) => { const q = c.pointAt(f * c.length + d, 0, { x: 0, z: 0 }); return [q.x, T.height(q.x, q.z) + 2.5, q.z]; });
+    return from(p[0], p[1]);
+  });
+
   it('are all there, whichever way they are split up', () => {
     const p = make('QUARRY'), want = new Map<string, number>(), got = new Map<string, number>(), sc = world('QUARRY').scenery;
-    for (const i of [...sc.props, ...sc.fans]) want.set(i.k, (want.get(i.k) ?? 0) + (props[i.k].vinyl ? 2 : 1));
-    for (const o of p.group.children as THREE.InstancedMesh[]) if (o.isInstancedMesh) got.set(o.name, (got.get(o.name) ?? 0) + o.count);
+    // signs for riders going the other way are down
+    for (const i of [...sc.props, ...sc.fans]) if (i.k !== 'arrow' || i.v < 2) want.set(i.k, (want.get(i.k) ?? 0) + (props[i.k].vinyl ? 2 : 1));
+    p.update(from([0, 4000, 0.1], [0, 0, 0]));
+    for (const m of up(p)) got.set(m.name, (got.get(m.name) ?? 0) + m.count);
     expect(Object.fromEntries(got)).toEqual(Object.fromEntries(want));
     p.dispose();
   });
@@ -256,14 +334,120 @@ describe('props', () => {
     p.dispose();
   });
 
-  it('are only split up where that saves drawing', () => {
-    const small = part(1, 1), big = new THREE.SphereGeometry(1, 32, 32), lod = part(1, 1);
-    lod.userData.lod = {};
-    expect(chunkSize('stake', small, 100, false)).toBe(0);
-    expect(chunkSize('stake', small, 3000, false)).toBeGreaterThan(chunkSize('van', big, 1, false));
-    expect(chunkSize('stake', small, 3000, true)).toBe(chunkSize('van', big, 1, false));
-    expect(chunkSize('banner', lod, 1, false)).toBeGreaterThan(0);
-    expect(chunkSize('fan_a', small, 1, false)).toBeGreaterThan(0);
+  it('are one draw for each kind, with everything in view and little besides', () => {
+    const p = make('PINE'), sc = world('PINE').scenery, M = new THREE.Matrix4(), ball = new THREE.Sphere(), view = new THREE.Frustum();
+    const looks = new Set(instanced(p).map((m) => `${m.name}|${(m.material as THREE.Material).uuid}|${m.geometry.uuid}|${isLight(m)}`));
+    expect(looks.size, 'two draws that could have been one').toBe(instanced(p).length);
+    let left = 0, all = 0;
+    for (const cam of VIEWS('PINE')) {
+      p.update(cam);
+      view.setFromProjectionMatrix(M.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+      const shown = new Map<string, number>();
+      for (const m of up(p)) for (let i = 0; i < m.count; i++) {
+        const key = `${m.name} ${spot(m.instanceMatrix.array, i * 16)}`;
+        shown.set(key, (shown.get(key) ?? 0) + 1);
+      }
+      for (const i of [...sc.props, ...sc.fans]) {
+        if (i.k === 'arrow' && i.v > 1) continue;
+        const a = props[i.k], key = `${i.k} ${spot(instMatrix(i, M).elements)}`, n = shown.get(key) ?? 0;
+        a.solid!.computeBoundingSphere();
+        all++;
+        if (!n) left++;
+        if (view.intersectsSphere(ball.copy(a.solid!.boundingSphere!).applyMatrix4(M))) expect(n, key).toBeGreaterThanOrEqual(a.vinyl ? 2 : 1);
+      }
+    }
+    expect(left / all, 'what is behind the camera is left out').toBeGreaterThan(0.4);
+    p.dispose();
+  });
+
+  it('are drawn in full near the camera and as their light version away from it', () => {
+    const p = make('PINE'), eye = new THREE.Vector3(), seen = [0, 0], near = world('PINE').scenery.props.filter((i) => LIGHT.includes(i.k)).filter((_, n) => n % 9 === 0);
+    for (const i of near) {
+      const cam = from([i.x + 8, i.y + 2, i.z], [i.x, i.y, i.z]);
+      p.update(cam);
+      for (const m of up(p)) {
+        if (!m.geometry.userData.lod) continue;
+        const light = isLight(m), r = m.geometry.boundingSphere!.radius, full = 17 + 5 * r;
+        for (let i = 0; i < m.count; i++) {
+          const d = eye.fromArray(m.instanceMatrix.array, i * 16 + 12).distanceTo(cam.position);
+          seen[light ? 1 : 0]++;
+          // a square changes over in one go, once the nearest part of it is far enough away
+          if (light) expect(d, m.name).toBeGreaterThan(full * 0.9);
+          else expect(d, m.name).toBeLessThan(full + 160 + 4 * r);
+        }
+      }
+    }
+    expect(seen, 'both kinds were looked at').toEqual([expect.toSatisfy((n: number) => n > 10), expect.toSatisfy((n: number) => n > 10)]);
+    p.dispose();
+  });
+
+  it('are only sent to the graphics card again when something comes or goes', () => {
+    const p = make('PINE'), [a, b] = VIEWS('PINE'), sent = () => instanced(p).reduce((n, m) => n + m.instanceMatrix.version + (m.instanceColor?.version ?? 0), 0);
+    p.update(a);
+    const first = sent();
+    p.update(a);
+    expect(sent()).toBe(first);
+    p.update(b);
+    expect(sent()).toBeGreaterThan(first);
+    for (const m of up(p)) expect(m.instanceMatrix.updateRanges).toEqual([{ start: 0, count: m.count * 16 }]);
+    p.dispose();
+  });
+
+  it('turn their corner signs, and the shadows of those, to face the riders', () => {
+    const p = make('PINE'), sc = world('PINE').scenery, over = from([0, 4000, 0.1], [0, 0, 0]), M = new THREE.Matrix4();
+    const signs = () => {
+      p.update(over);
+      return new Set(up(p).filter((m) => m.name === 'arrow').flatMap((m) => Array.from({ length: m.count }, (_, i) => spot(m.instanceMatrix.array, i * 16))));
+    }, want = (back: boolean) => new Set(sc.props.filter((i) => i.k === 'arrow' && i.v > 1 === back).map((i) => spot(instMatrix(i, M).elements)));
+    const cast = p.group.children.filter((o) => o.name === 'shadows'), casting = () => cast.filter((o) => o.visible);
+    expect(want(true).size * want(false).size).toBeGreaterThan(0);
+    p.setWay(false);
+    expect(signs()).toEqual(want(false));
+    const front = casting();
+    p.setWay(true);
+    expect(signs()).toEqual(want(true));
+    const back = casting();
+    expect([front.length, back.length]).toEqual([cast.length - 1, cast.length - 1]);
+    expect(front).not.toEqual(back);
+    p.dispose();
+  });
+
+  it('throw the shadows of their light versions, in a few pieces nobody sees', () => {
+    const p = make('PINE'), sc = world('PINE').scenery, cast = p.group.children.filter((o) => o.name === 'shadows') as THREE.Mesh[], M = new THREE.Matrix4();
+    let want = 0, got = 0;
+    for (const i of [...sc.props, ...sc.fans]) {
+      if (['stake', 'gate_base'].includes(i.k)) continue;
+      const { solid, vinyl } = props[i.k];
+      if (i.k !== 'banner') want += (solid!.userData.lod?.[1] ?? solid!.index!.count) / 3;
+      // a sheet stops light from both sides
+      if (vinyl) want += (vinyl.index!.count / 3) * 2;
+    }
+    const top = new THREE.Box3(), box = new THREE.Box3();
+    for (const m of cast) {
+      got += m.geometry.index!.count / 3;
+      expect(m.castShadow).toBe(true);
+      expect(m.layers.mask).toBe(1 << SHADOW_LAYER);
+      top.union(m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox!));
+    }
+    expect(got).toBe(want);
+    expect(cast.length).toBeLessThan(40);
+    for (const i of sc.props) if (i.k === 'van' || i.k === 'tower') expect(top.containsBox(box.setFromBufferAttribute(props[i.k].solid!.getAttribute('position') as THREE.BufferAttribute).applyMatrix4(instMatrix(i, M)).expandByScalar(-0.01))).toBe(true);
+    // the ones on show throw none themselves, or there would be two
+    expect(instanced(p).some((m) => m.castShadow)).toBe(false);
+    p.dispose();
+  });
+
+  it('clear up after themselves', () => {
+    const p = make('QUARRY'), gone = new Set<unknown>(), own = new Set<unknown>();
+    for (const o of p.group.children as THREE.Mesh[]) {
+      const it = (o as THREE.InstancedMesh).isInstancedMesh ? o : o.name === 'shadows' ? o.geometry : null;
+      if (!it) continue;
+      own.add(it);
+      (it as THREE.EventDispatcher<{ dispose: object }>).addEventListener('dispose', () => gone.add(it));
+    }
+    p.dispose();
+    expect(own.size).toBeGreaterThan(20);
+    expect(gone).toEqual(own);
   });
 
   it('include a start gate that is one mesh while it stands, exactly where its bars are', () => {
