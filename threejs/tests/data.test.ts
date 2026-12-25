@@ -28,6 +28,9 @@ describe('catalogue', () => {
       else expect(g <= s && s <= b, e.id).toBe(true);
     }
   });
+  it('has no medal for coming last', () => {
+    for (const e of EVENTS) if (e.medalBy === 'place') expect(e.medals[2], e.id).toBeLessThanOrEqual(e.rivals);
+  });
   it('keeps every lesson inside its track', () => {
     for (const l of LESSONS) {
       expect(l.s1, l.id).toBeGreaterThan(l.s0);
