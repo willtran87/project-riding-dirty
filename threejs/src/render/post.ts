@@ -2,6 +2,7 @@ import { precompile, SCREEN } from './precompile';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, RenderPass, SMAAEffect, SMAAPreset } from 'postprocessing';
 import { N8AOPostPass } from 'n8ao';
 import * as THREE from 'three';
+import { shortcut } from './seethrough';
 
 export type QualityId = 'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA';
 export interface Quality {
@@ -104,6 +105,7 @@ export class Post {
       ao.configuration.gammaCorrection = false;
       ao.configuration.halfRes = q.ao === 1;
       ao.setQualityMode(q.ao === 1 ? 'Low' : 'Medium');
+      shortcut(ao);
       this.composer.addPass(ao);
     }
     this.bloom = new BloomEffect({ intensity: 0.5, luminanceThreshold: 1.15, luminanceSmoothing: 0.5, mipmapBlur: true, radius: 0.72 });

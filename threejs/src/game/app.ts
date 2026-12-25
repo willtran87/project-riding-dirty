@@ -183,8 +183,11 @@ export class App {
     const sun = sunOf(look);
     const at = (f: number) => this.ui.progress(from + (1 - from) * f), id = WorldLoader.groundKey(track, sun);
     this.loader.onProgress = (k, f) => (k === track ? at(f * 0.35) : k === id ? at(0.4 + f * 0.45) : undefined);
-    const land = this.loader.world(track), ground = this.loader.ground(track, sun);
-    this.world = await land;
+    const land = this.loader.world(track), ground = this.loader.ground(track, sun), n = this.stamp, world = await land;
+    await this.stage.prepare(world);
+    // something else was opened in the meantime
+    if (n !== this.stamp) return;
+    this.world = world;
     const view = this.stage.enter(this.world, look, lamps || look.lamps > 0.3);
     this.weather = key;
     this.ground = ground.then((g) => view.ground.fill(g));
@@ -196,13 +199,15 @@ export class App {
     await tick();
   }
 
-  /** While the rider is in the menu, get the next event's ground ready, then the other tracks. */
+  /** While the rider is in the menu, get the next event's ground and signs ready, then the other tracks. */
   private async lookAhead(n: number) {
     const idle = () => new Promise<void>((r) => setTimeout(r, 400));
     const ev = nextEvent(this.profile), stale = () => n !== this.stamp;
     await idle();
     if (!stale()) await this.loader.ground(ev.track, sunOf(lookFor(ev.track, this.setting(ev).first)));
     await idle();
+    if (stale()) return;
+    await this.stage.prepare(await this.loader.world(ev.track));
     if (stale()) return;
     await this.stage.warmStandIns(true);
     for (const id of Object.keys(TRACKS) as TrackId[]) {

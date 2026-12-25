@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { rng, sat, smooth } from '../core/math';
 import { Pace } from '../core/pace';
+import { inSlices } from '../core/slices';
 import type { TrackId } from '../data/tracks';
 import type { World } from '../world/loader';
 import { Assets } from './assets';
@@ -12,9 +13,10 @@ import { bakeGround, type GroundTex } from './groundtex';
 import type { Beam } from './headlights';
 import { compileScene, precompile } from './precompile';
 import { Post, QUALITY, type Quality, type QualityId } from './post';
-import { Props } from './props';
+import { Props, signJobs } from './props';
 import { mixLook, Sky, type Look } from './sky';
 import { standIns } from './standins';
+import { Still } from './still';
 import { RIDER_LAYER } from './sunshadow';
 import { waterMaterial } from './water';
 
@@ -35,6 +37,8 @@ export class WorldView {
   readonly flora: Flora;
   readonly props: Props;
   readonly dirt: THREE.Color;
+  /** Water and the land on the horizon. */
+  private readonly rest = new Still();
   private readonly water: THREE.Mesh[] = [];
   private readonly lamps: THREE.SpotLight[] = [];
   /** Headlights of the bikes, the one on screen first. Empty when the course is floodlit or it is day. */
@@ -50,7 +54,8 @@ export class WorldView {
     this.flora = new Flora(stage.assets, world.scenery, { a2c: q.msaa > 0, range: q.range, grass: q.grass, shadowFar: q.shadowFar, shadowMin: q.shadowMin });
     this.props = new Props(stage.assets, world.scenery, q.crowd, q.lod, q.shadowMin);
     this.props.lamp.value = look.lamps * 9;
-    this.root.add(this.ground.group, this.flora.group, this.props.group);
+    this.root.matrixAutoUpdate = false;
+    this.root.add(this.ground.group, this.flora.group, this.props.group, this.rest);
     this.makeWater(stage.tex);
     this.horizon(stage.assets, stage.tex);
     if (lamps)
@@ -94,7 +99,7 @@ export class WorldView {
       mesh.receiveShadow = true;
       mesh.renderOrder = 3;
       this.water.push(mesh);
-      this.root.add(mesh);
+      this.rest.add(mesh);
     }
   }
 
@@ -116,7 +121,7 @@ export class WorldView {
       o.scale.set(s * wide * r.range(0.9, 1.3), s * (id === 'MESA' ? 1 : 0.6), s * wide * r.range(0.9, 1.3));
       o.rotation.y = r.range(0, 6.28);
       o.position.set(x, T.land(x, z) - 6 * s, z);
-      this.root.add(o);
+      this.rest.add(o);
     }
   }
 
@@ -181,6 +186,8 @@ export class Stage {
   /** `pick` chooses the preset once the graphics hardware is known. */
   constructor(readonly canvas: HTMLCanvasElement, pick: (gpu: string) => QualityId) {
     patchChunks();
+    // a frame draws the scene three times over, but things only move once, and `render` sees to that
+    this.scene.matrixAutoUpdate = this.scene.matrixWorldAutoUpdate = false;
     this.camera.layers.enable(RIDER_LAYER);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: false });
     this.renderer.shadowMap.enabled = true;
@@ -189,7 +196,9 @@ export class Stage {
     this.renderer.info.autoReset = false;
     // reading shader logs makes the page wait for the driver: add ?shaders to the address when working on them
     this.renderer.debug.checkShaderErrors = import.meta.env.DEV && new URLSearchParams(location.search).has('shaders');
-    const gl = this.renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const gl = this.renderer.getContext() as WebGL2RenderingContext, ext = gl.getExtension('WEBGL_debug_renderer_info');
+    // three asks the driver about these the first time it copies a texture, and the answer waits for everything else in the queue
+    for (const p of [gl.UNPACK_ROW_LENGTH, gl.UNPACK_IMAGE_HEIGHT, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_IMAGES]) this.renderer.state.pixelStorei(p, 0);
     const q = pick(String((ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER) || ''));
     this.qualityId = q;
     this.quality = QUALITY[q];
@@ -206,8 +215,7 @@ export class Stage {
     this.effects = Promise.all([this.effects, precompile(this.renderer, [this.sky.mat], this.post.composer.inputBuffer)]);
     const bake = bakeGround(this.renderer, this.quality.shadow >= 2048 ? 1024 : 512);
     const models = this.assets.load(progress);
-    this.sky.prime();
-    this.effects = Promise.all([this.effects, this.warmStandIns()]).then(() => this.rehearse());
+    this.effects = Promise.all([this.effects, precompile(this.renderer, this.sky.filters(), this.post.composer.inputBuffer), this.warmStandIns()]).then(() => this.rehearse());
     await Promise.all([models, document.fonts?.load('900 40px "Archivo Variable"').catch(() => null)]);
     this.tex = await bake;
   }
@@ -262,6 +270,10 @@ export class Stage {
     this.setLook(mixLook(a, b, t), env);
   }
 
+  /** Paint a world's signs and send them to the graphics card a few at a time. All at once they would freeze the page. */
+  prepare(w: World) {
+    return inSlices(signJobs(this.assets, w.scenery).map((paint) => () => this.renderer.initTexture(paint())));
+  }
   /** Swap in a world. Its ground mesh follows through `view.ground.fill`. */
   enter(world: World, look: Look, lamps = look.lamps > 0.3) {
     this.leave();
@@ -287,9 +299,11 @@ export class Stage {
   /** Draw one hidden frame of stand-ins. A shader's first use is slow, and there is time for it while the land is on its way. */
   private rehearse() {
     if (this.view) return;
+    this.sky.prime();
     const g = standIns(this.quality.msaa > 0);
     g.traverse((o) => (o.frustumCulled = false));
     this.scene.add(g);
+    this.scene.updateMatrixWorld();
     this.post.render(0);
     this.scene.remove(g);
   }
@@ -322,6 +336,8 @@ export class Stage {
     this.renderer.info.reset();
     if (this.fitted !== this.pace.scale) this.post.fit(this.pixelRatio());
     this.fitted = this.pace.scale;
+    // everything is where it belongs by now
+    this.scene.updateMatrixWorld();
     this.post.render(dt);
   }
 }
