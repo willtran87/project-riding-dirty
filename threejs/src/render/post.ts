@@ -1,6 +1,6 @@
 import { precompile, SCREEN } from './precompile';
-import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, RenderPass, SMAAEffect, SMAAPreset } from 'postprocessing';
-import { N8AOPostPass } from 'n8ao';
+import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, RenderPass, SMAAEffect, SMAAPreset, type Pass } from 'postprocessing';
+import type { N8AOPostPass } from 'n8ao';
 import * as THREE from 'three';
 import { shortcut } from './seethrough';
 
@@ -74,6 +74,14 @@ class GradeEffect extends Effect {
   }
 }
 
+/** Shading in corners is a quarter of all the code and only some settings have it, so it is not fetched until one of those is picked. */
+let corners: Promise<typeof N8AOPostPass | null> | null = null;
+const loadCorners = () => (corners ??= import('n8ao').then((m) => m.N8AOPostPass).catch((e) => {
+  console.warn('Playing without shading in corners:', e);
+  // the next change of settings can try again
+  return (corners = null);
+}));
+
 /** The composer's own buffers, which its type leaves out. */
 interface Buffers {
   inputBuffer: THREE.WebGLRenderTarget;
@@ -85,7 +93,10 @@ export class Post {
   readonly composer: EffectComposer;
   private refit: Generator<void, void> | null = null;
   private readonly renderPass: RenderPass;
-  private readonly ao: N8AOPostPass | null = null;
+  private ao: N8AOPostPass | null = null;
+  /** Done once everything that had to be fetched is in place. */
+  private readonly fetched: Promise<unknown>;
+  private gone = false;
   private readonly speed = new SpeedEffect();
   private readonly grade = new GradeEffect();
   private readonly bloom: BloomEffect;
@@ -95,25 +106,39 @@ export class Post {
     this.composer.outputBuffer.samples = 0;
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
-    if (q.ao) {
-      const s = renderer.getDrawingBufferSize(new THREE.Vector2());
-      const ao = (this.ao = new N8AOPostPass(scene, camera, s.x, s.y));
-      ao.configuration.aoRadius = 1.6;
-      ao.configuration.distanceFalloff = 0.7;
-      ao.configuration.intensity = 2.6;
-      ao.configuration.color.set(0x1a0f08);
-      ao.configuration.gammaCorrection = false;
-      ao.configuration.halfRes = q.ao === 1;
-      ao.setQualityMode(q.ao === 1 ? 'Low' : 'Medium');
-      shortcut(ao);
-      this.composer.addPass(ao);
-    }
     this.bloom = new BloomEffect({ intensity: 0.5, luminanceThreshold: 1.15, luminanceSmoothing: 0.5, mipmapBlur: true, radius: 0.72 });
     this.composer.addPass(new EffectPass(camera, this.speed, this.bloom, this.grade));
-    if (!q.msaa) this.composer.addPass(new EffectPass(camera, new SMAAEffect({ preset: q.scale < 1 ? SMAAPreset.LOW : SMAAPreset.HIGH })));
+    const late: Promise<unknown>[] = [];
+    if (q.ao) late.push(loadCorners().then((Corners) => Corners && !this.gone && this.addCorners(new Corners(scene, camera, 1, 1))));
+    if (!q.msaa) {
+      const smooth = new SMAAEffect({ preset: q.scale < 1 ? SMAAPreset.LOW : SMAAPreset.HIGH });
+      this.composer.addPass(new EffectPass(camera, smooth));
+      // it looks things up in a picture. Without that it does nothing, so there is no point in waiting for ever
+      late.push(new Promise<void>((ok) => ((smooth as THREE.EventDispatcher<{ load: object }>).addEventListener('load', () => ok()), setTimeout(ok, 5000))));
+    }
+    this.fetched = Promise.all(late);
   }
-  /** Compile every pass ahead of the first frame. */
-  precompile() {
+  private addCorners(ao: N8AOPostPass) {
+    // the buffers have to be of one size when it joins
+    while (this.refit && !this.refit.next().done);
+    this.refit = null;
+    ao.configuration.aoRadius = 1.6;
+    ao.configuration.distanceFalloff = 0.7;
+    ao.configuration.intensity = 2.6;
+    ao.configuration.color.set(0x1a0f08);
+    ao.configuration.gammaCorrection = false;
+    ao.configuration.halfRes = this.q.ao === 1;
+    ao.setQualityMode(this.q.ao === 1 ? 'Low' : 'Medium');
+    shortcut(ao);
+    // straight after the scene, before anything else is done to the picture
+    this.composer.addPass(ao, 1);
+    this.ao = ao;
+  }
+  /** Compile every pass ahead of the first frame, and those still on their way as soon as they are here. */
+  precompile(): Promise<unknown> {
+    return Promise.all([this.compile(this.composer.passes), this.fetched.then(() => this.ao && this.compile([this.ao]))]);
+  }
+  private compile(passes: Pass[]) {
     const found = new Set<THREE.Material>(), seen = new Set<unknown>([this.renderer]), last: THREE.Material[] = [];
     const look = (o: unknown) => {
       if (!o || typeof o !== 'object' || seen.has(o)) return;
@@ -124,7 +149,7 @@ export class Post {
       if (x.isObject3D || x.isTexture || x.isRenderTarget || x.isWebGLRenderer || ArrayBuffer.isView(o)) return;
       for (const v of o instanceof Map ? o.values() : Object.values(o)) look(v);
     };
-    for (const p of this.composer.passes) {
+    for (const p of passes) {
       if (p === this.renderPass) continue;
       look(p);
       // the pass that reaches the screen needs a different program from the ones that fill buffers
@@ -211,6 +236,7 @@ export class Post {
     this.composer.render(dt);
   }
   dispose() {
+    this.gone = true;
     this.refit?.return();
     this.composer.dispose();
   }

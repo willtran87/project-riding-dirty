@@ -4,23 +4,116 @@ import type { Scenery, Inst } from '../world/scenery';
 import { pickLod, type Assets } from './assets';
 import { instMatrix, solidMaterial } from './flora';
 import { shadowKind } from './shadowmats';
+import { shadowOf, shapeOf, type Caster } from './shadowshapes';
 import { GATES, gateTexture, signTexture } from './signs';
 import { Still } from './still';
+import { SHADOW_LAYER } from './sunshadow';
 
 const SHIRTS = [0xe4322b, 0xf6f4ec, 0x1f5fd6, 0xffc61a, 0x2c3138, 0x35b8a4, 0xd97a2b, 0x6b7f8f, 0x8c3f6e, 0x4d7a44, 0xdad3c0, 0x27435f];
 const DRUMS = [0x2f5f8f, 0xb5402c, 0x3c6b4b, 0xc99a2e, 0x8a8d90, 0x3a4048];
-/** Chunk size in metres: small where the model has a light version, so the switch happens close to each object. */
-const CHUNK = 190, CHUNK_LOD = 110, CHUNK_FANS = 56;
-/** Simple things, up to `each` triangles, cost more to draw in many small lots than to draw a few too many. Those with up to `all` triangles on the whole course go in one, up to `wide` in squares twice the size. */
-const SIMPLE = { each: 600, all: 15000, wide: 60000 };
+/** Side in metres of the squares that props are shown or left out by. Models with a light version change over a square at a time, which is what sets those two. */
+const LOT = 60, LOT_LOD = 110, LOT_FANS = 56;
+/** The same for their shadows, where a square is a draw. */
+const LOT_SHADOW = 150;
 
-/** The side of the squares a kind of prop is split into, or 0 to keep it together. */
-export function chunkSize(kind: string, geo: THREE.BufferGeometry, count: number, casts: boolean) {
-  if (kind.startsWith('fan_')) return CHUNK_FANS;
-  if (geo.userData.lod) return CHUNK_LOD;
-  // whatever throws a shadow is drawn about three times over
-  const tris = (geo.index?.count ?? geo.getAttribute('position').count) / 3, all = tris * count * (casts ? 3 : 1);
-  return tris > SIMPLE.each || all > SIMPLE.wide ? CHUNK : all > SIMPLE.all ? CHUNK * 2 : 0;
+export const lotSize = (kind: string, geo: THREE.BufferGeometry) => (kind.startsWith('fan_') ? LOT_FANS : geo.userData.lod ? LOT_LOD : LOT);
+
+/** A square's worth of one kind of prop. */
+interface Lot {
+  ball: THREE.Sphere;
+  /** Where its places start in the list of all of them, and how many it has. */
+  from: number;
+  n: number;
+  /** Corner signs are for riders going round forwards (0) or backwards (1). */
+  way: number;
+  far: boolean;
+  /** Metres from the camera. */
+  d: number;
+  /** Left out, shown in full, or as the light version. */
+  on: 0 | 1 | 2;
+}
+
+/**
+ * Every prop of one kind on the course. Whatever is in view goes into a single draw, or two when some of it is close enough
+ * for the full model. The list is only written again when a square comes into view, leaves it or changes version.
+ */
+class Kind {
+  /** The full model, then the light one if there is one. */
+  readonly meshes: THREE.InstancedMesh[];
+  readonly lots: Lot[];
+  private readonly mats: Float32Array;
+  private readonly tints: Float32Array | null;
+
+  /** Props closer than `near` metres are drawn in full. */
+  constructor(name: string, geo: THREE.BufferGeometry, mat: THREE.Material, squares: Inst[][], way: (i: Inst) => number, tint: ((i: Inst) => number) | null, private readonly near: number) {
+    const all = squares.flat(), n = all.length, M = new THREE.Matrix4(), C = new THREE.Color(), one = new THREE.Sphere();
+    this.mats = new Float32Array(n * 16);
+    this.tints = tint && new Float32Array(n * 3);
+    let k = 0;
+    this.lots = squares.map((list) => {
+      const l: Lot = { ball: new THREE.Sphere().makeEmpty(), from: k, n: list.length, way: way(list[0]), far: false, d: 0, on: 0 };
+      for (const i of list) {
+        instMatrix(i, M).toArray(this.mats, k * 16);
+        if (tint) C.set(tint(i)).toArray(this.tints!, k * 3);
+        l.ball.union(one.copy(geo.boundingSphere!).applyMatrix4(M));
+        k++;
+      }
+      return l;
+    });
+    this.meshes = (geo.userData.lod ? [0, 1] : [0]).map((light) => {
+      const m = new THREE.InstancedMesh(geo, mat, n);
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      if (tint) (m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3)).setUsage(THREE.DynamicDrawUsage);
+      m.name = name;
+      m.count = 0;
+      m.visible = m.frustumCulled = false;
+      m.receiveShadow = true;
+      // three draws things that share a material from front to back, going by this
+      m.boundingSphere = new THREE.Sphere();
+      // both versions share one buffer: pick the range just before each draw
+      if (geo.userData.lod) m.onBeforeRender = () => pickLod(geo, light);
+      return m;
+    });
+  }
+
+  /** The matrices of one square. */
+  places(l: Lot) {
+    return this.mats.subarray(l.from * 16, (l.from + l.n) * 16);
+  }
+
+  update(view: THREE.Frustum, eye: THREE.Vector3, way: number) {
+    let stale = 0;
+    for (const l of this.lots) {
+      l.d = eye.distanceTo(l.ball.center) - l.ball.radius;
+      if (this.meshes[1]) l.far = l.d > this.near * (l.far ? 0.9 : 1);
+      const on = (l.way >= 0 && l.way !== way) || !view.intersectsSphere(l.ball) ? 0 : l.far ? 2 : 1;
+      if (on === l.on) continue;
+      stale |= on | l.on;
+      l.on = on;
+    }
+    if (stale & 1) this.fill(this.meshes[0], 1);
+    if (stale & 2) this.fill(this.meshes[1], 2);
+  }
+
+  private fill(m: THREE.InstancedMesh, on: number) {
+    // what is close hides what is behind it
+    const show = this.lots.filter((l) => l.on === on).sort((a, b) => a.d - b.d), put = (to: THREE.InstancedBufferAttribute, src: Float32Array, w: number) => {
+      let k = 0;
+      for (const l of show) {
+        to.array.set(src.subarray(l.from * w, (l.from + l.n) * w), k * w);
+        k += l.n;
+      }
+      to.clearUpdateRanges();
+      to.addUpdateRange(0, k * w);
+      to.needsUpdate = true;
+      return k;
+    };
+    m.visible = show.length > 0;
+    if (!m.visible) return;
+    m.count = put(m.instanceMatrix, this.mats, 16);
+    if (this.tints) put(m.instanceColor!, this.tints, 3);
+    m.boundingSphere!.copy(show[0].ball);
+  }
 }
 
 /** The pictures a course needs on its signs, each as a job, so they can be painted a few at a time. */
@@ -37,7 +130,7 @@ export function gatePlate(plate: THREE.BufferGeometry, i: number) {
   return g;
 }
 
-/** Instanced trackside objects, split into chunks so off-screen ones are culled. */
+/** Trackside objects: one draw for each kind, and one for the shadows of everything in a part of the course. */
 export class Props {
   readonly group = new Still();
   readonly lamp = { value: 0 };
@@ -48,66 +141,76 @@ export class Props {
   private readonly gateUp: THREE.Mesh[] = [];
   private readonly gateBars: THREE.Group[] = [];
   private readonly spare: { dispose(): void }[] = [];
-  private readonly lods: { mesh: THREE.InstancedMesh; at: number; far: number }[] = [];
+  private readonly kinds: Kind[] = [];
+  /** Shadows of the corner signs for riders going round forwards, and backwards. The signs themselves are `Lot.way`. */
+  private readonly wayShadows: THREE.Mesh[] = [];
+  private way = 0;
+  /** Shadows that have yet to be sent to the graphics card, and the one going now. */
+  private readonly waiting: THREE.Mesh[] = [];
+  private going: THREE.Mesh | null = null;
   private gateT = 0;
-  /** Corner signs for riders going round forwards, and backwards. */
-  private readonly ways: [THREE.Object3D[], THREE.Object3D[]] = [[], []];
 
   constructor(private readonly assets: Assets, private readonly scenery: Scenery, crowdDetail: number, lodScale = 1, shadowMin = 0) {
     this.solid = solidMaterial({ lamp: this.lamp });
     this.crowd = solidMaterial({ crowd: true });
-    const kinds = new Map<string, Inst[]>(), M = new THREE.Matrix4(), C = new THREE.Color();
+    const kinds = new Map<string, Inst[]>(), casters = new Map<string, Caster[]>();
     const push = (i: Inst) => void (kinds.get(i.k) ?? kinds.set(i.k, []).get(i.k)!).push(i);
     scenery.props.forEach(push);
     scenery.fans.forEach((p, n) => n % 10 < crowdDetail * 10 && push(p));
     for (const [k, all] of kinds) {
       const a = assets.props[k], fan = k.startsWith('fan_'), dye = fan ? SHIRTS : DRUMS, big = Math.max(a.size.x, a.size.z) * a.size.y >= shadowMin;
+      const way = (i: Inst) => (k !== 'arrow' ? -1 : i.v < 2 ? 0 : 1);
       const make = (geo: THREE.BufferGeometry, print: boolean) => {
+        if (!geo.boundingSphere) geo.computeBoundingSphere();
         // a banner's printed sheet already throws its shadow, the thin frame adds nothing
-        const casts = big && k !== 'stake' && k !== 'gate_base' && !(k === 'banner' && !print), size = chunkSize(k, geo, all.length, casts), lots = new Map<string, Inst[]>();
+        const casts = big && k !== 'stake' && k !== 'gate_base' && !(k === 'banner' && !print), size = lotSize(k, geo), squares = new Map<string, Inst[]>(), looks = new Map<THREE.Material, Inst[][]>();
         // things that differ only in what is printed on them can share the rest, unless that would move where the light version takes over
-        const sort = (i: Inst) => (print || (a.vinyl && geo.userData.lod) ? i.v : k === 'arrow' && i.v >= 2 ? 2 : 0);
+        const sort = (i: Inst) => (print || (a.vinyl && geo.userData.lod) ? i.v : way(i));
         for (const i of all) {
-          const key = `${sort(i)}|${size && Math.floor(i.x / size)}|${size && Math.floor(i.z / size)}`;
-          (lots.get(key) ?? lots.set(key, []).get(key)!).push(i);
+          const key = `${sort(i)}|${Math.floor(i.x / size)}|${Math.floor(i.z / size)}`;
+          (squares.get(key) ?? squares.set(key, []).get(key)!).push(i);
         }
-        return [...lots.values()].map((list) => {
-          const m = new THREE.InstancedMesh(geo, print ? this.vinylMat(signTexture(k, list[0].v, scenery.course.def)) : fan ? this.crowd : this.solid, list.length);
-          list.forEach((i, n) => {
-            m.setMatrixAt(n, instMatrix(i, M));
-            if (!print) m.setColorAt(n, C.set(dye[(fan ? i.v : Math.floor(Math.abs(i.x * 3 + i.z * 7))) % dye.length]));
-          });
-          m.castShadow = casts;
-          m.receiveShadow = true;
-          m.computeBoundingSphere();
-          m.name = k;
-          if (k === 'arrow') this.ways[list[0].v < 2 ? 0 : 1].push(m);
-          this.group.add(shadowKind(m));
-          return m;
-        });
-      };
-      if (a.solid) {
-        const g = a.solid, meshes = make(g, false);
-        if (g.userData.lod)
-          for (const mesh of meshes) {
-            const l = { mesh, at: (17 + 5 * g.boundingSphere!.radius) * lodScale, far: 0 };
-            this.lods.push(l);
-            // both versions share one buffer: pick the range just before each draw, and always the light one for shadows
-            mesh.onBeforeRender = () => pickLod(g, l.far);
-            mesh.onBeforeShadow = () => pickLod(g, 1);
+        for (const list of squares.values()) {
+          const m = print ? this.vinylMat(signTexture(k, list[0].v, scenery.course.def)) : fan ? this.crowd : this.solid;
+          (looks.get(m) ?? looks.set(m, []).get(m)!).push(list);
+        }
+        for (const [mat, lists] of looks) {
+          const kind = new Kind(k, geo, mat, lists, way, print ? null : (i) => dye[(fan ? i.v : Math.floor(Math.abs(i.x * 3 + i.z * 7))) % dye.length], (17 + 5 * geo.boundingSphere!.radius) * lodScale);
+          this.kinds.push(kind);
+          this.group.add(...kind.meshes);
+          if (!casts) continue;
+          for (const l of kind.lots) {
+            const key = l.way < 0 ? `${Math.floor(l.ball.center.x / LOT_SHADOW)}|${Math.floor(l.ball.center.z / LOT_SHADOW)}` : `way ${l.way}`;
+            (casters.get(key) ?? casters.set(key, []).get(key)!).push({ shape: shapeOf(geo), mats: kind.places(l), both: print });
           }
-      }
+        }
+      };
+      if (a.solid) make(a.solid, false);
       if (a.vinyl) make(a.vinyl, true);
+    }
+    for (const [key, list] of casters) {
+      const g = shadowOf(list), m = shadowKind(new THREE.Mesh(g, this.solid));
+      m.name = 'shadows';
+      m.castShadow = true;
+      m.layers.set(SHADOW_LAYER);
+      if (key.startsWith('way')) this.wayShadows[Number(key.slice(4))] = m;
+      this.spare.push(g);
+      this.waiting.push(m);
+      this.group.add(m);
     }
     this.buildGate(shadowMin);
   }
 
-  /** Swap whole chunks to their light models once the nearest edge is far enough away. */
-  update(eye: THREE.Vector3) {
-    for (const l of this.lods) {
-      const s = l.mesh.boundingSphere!;
-      l.far = eye.distanceTo(s.center) - s.radius > l.at * (l.far ? 0.9 : 1) ? 1 : 0;
-    }
+  private readonly view = new THREE.Frustum();
+  private readonly lens = new THREE.Matrix4();
+  /** Put up what the camera sees. */
+  update(cam: THREE.Camera) {
+    this.view.setFromProjectionMatrix(this.lens.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    for (const k of this.kinds) k.update(this.view, cam.position, this.way);
+    // one more each frame wherever it is, so that none is new when it comes into view
+    if (this.going) this.going.frustumCulled = true;
+    this.going = this.waiting.pop() ?? null;
+    if (this.going) this.going.frustumCulled = false;
   }
 
   private vinylMat(t: THREE.Texture) {
@@ -159,7 +262,8 @@ export class Props {
   }
 
   setWay(reverse: boolean) {
-    this.ways.forEach((l, i) => l.forEach((m) => (m.visible = (i === 1) === reverse)));
+    this.way = reverse ? 1 : 0;
+    this.wayShadows.forEach((m, i) => (m.visible = i === this.way));
   }
 
   /** 0 up, 1 dropped flat. */

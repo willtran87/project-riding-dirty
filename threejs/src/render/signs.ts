@@ -30,14 +30,33 @@ export function text(c: CanvasRenderingContext2D, s: string, x: number, y: numbe
   c.restore();
 }
 
-export function canvasTex(w: number, h: number, draw: (c: CanvasRenderingContext2D) => void, mips = true) {
+/** The pixels of a painting, read the first time someone asks for them. The canvas is let go after that. */
+export function pixelsOf(c: CanvasRenderingContext2D, width: number, height: number) {
+  let from: CanvasRenderingContext2D | null = c, data: Uint8Array | null = null;
+  return {
+    width,
+    height,
+    get data() {
+      if (from) data = new Uint8Array(from.getImageData(0, 0, width, height).data.buffer);
+      from = null;
+      return data!;
+    },
+  };
+}
+
+/** A painted picture. It goes to the graphics card as plain pixels: handing over the canvas itself holds up a frame several times as long. */
+export function canvasTex(w: number, h: number, draw: (c: CanvasRenderingContext2D) => void, mips = true): THREE.Texture {
   const el = document.createElement('canvas');
   el.width = w;
   el.height = h;
-  draw(el.getContext('2d')!);
-  const t = new THREE.CanvasTexture(el);
+  const c = el.getContext('2d')!;
+  draw(c);
+  const t = new THREE.DataTexture();
+  t.image = pixelsOf(c, w, h);
+  t.needsUpdate = true;
   t.colorSpace = THREE.SRGBColorSpace;
-  t.flipY = false;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
   t.anisotropy = 8;
   t.generateMipmaps = mips;
   if (!mips) t.minFilter = THREE.LinearFilter;

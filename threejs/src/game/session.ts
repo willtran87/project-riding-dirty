@@ -112,6 +112,11 @@ export class Session {
     audio.intensity(2);
   }
 
+  /** Everything printed on the riders, the ghost included. */
+  get pictures() {
+    return [...this.views, ...(this.ghostView ? [this.ghostView] : [])].flatMap((v) => v.pictures);
+  }
+
   applySettings() {
     const s = this.profile.settings;
     this.rig.mode = s.camera;
