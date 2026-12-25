@@ -2,21 +2,22 @@ import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { lengthOf, packReel, readReel, sampleTake, type Reel } from '../src/film/reel';
-import { ACTS, BEAT, beatsOf, elapsed, speedAt, startOf } from '../src/film/script';
+import { ENDING } from '../src/film/ending';
+import { BEAT, beatsOf, elapsed, OPENING, speedAt, startOf } from '../src/film/script';
 import { POSE as P, POSE_N, STEPS, SURFACES } from '../src/sim/pose';
 import { world } from './helpers';
 
-const reel = readReel(new Uint8Array(gunzipSync(readFileSync('public/film/opening.bin'))));
-const shots = ACTS.flatMap((a) => a.shots.map((s, i) => ({ a, s, name: `${a.id} ${i + 1}` })));
+describe.each([['the opening', OPENING, 45, 90], ['the ending', ENDING, 30, 60]])('%s', (_, film, least, most) => {
+  const reel = readReel(new Uint8Array(gunzipSync(readFileSync(`public/${film.file}`))));
+  const shots = film.acts.flatMap((a) => a.shots.map((s, i) => ({ a, s, name: `${a.id} ${i + 1}` })));
 
-describe('the opening', () => {
   it('has every take its shots need, for as long as they need it', () => {
     for (const { s, name } of shots) {
       const k = reel[s.take];
       expect(k, name).toBeTruthy();
       expect(k.mark + startOf(s), `${name} starts`).toBeGreaterThan(-0.02);
       expect(k.mark + startOf(s) + elapsed(s.rate, s.beats), `${name} ends`).toBeLessThan(lengthOf(k) + 0.02);
-      expect(s.who ?? 0, name).toBeLessThan(k.cast.length);
+      for (const who of [s.who ?? 0, ...(s.cheer ?? []).map(([w]) => w)]) expect(who, name).toBeLessThan(k.cast.length);
     }
     for (const name of Object.keys(reel)) expect(shots.some(({ s }) => s.take === name), `${name} is used`).toBe(true);
   });
@@ -29,7 +30,7 @@ describe('the opening', () => {
       const up: number[] = [];
       for (let q = 0; q <= 20; q++) k.cast.forEach((_, w) => {
         sampleTake(k, w, from + (sec * q) / 20, p);
-        if (p[P.CRASH] <= 0 && p[P.AIR] < 0.02) up.push(p[P.Y] - T.height(p[P.X], p[P.Z]));
+        if (p[P.CRASH] <= 0 && p[P.GF] && p[P.GR]) up.push(p[P.Y] - T.height(p[P.X], p[P.Z]));
       });
       if (up.length < 3) continue;
       // the odd rider is squashed into a landing or just leaving a lip, so ask about the usual one
@@ -40,17 +41,25 @@ describe('the opening', () => {
     }
   }, 60000);
 
-  it('is about a minute and a half at most, and one slow motion adds up', () => {
-    const sec = ACTS.reduce((n, a) => n + (a.hold + beatsOf(a)) * BEAT, 0);
-    expect(sec).toBeGreaterThan(45);
-    expect(sec).toBeLessThan(90);
+  it('does not outstay its welcome', () => {
+    const sec = film.acts.reduce((n, a) => n + (a.hold + beatsOf(a)) * BEAT, 0);
+    expect(sec).toBeGreaterThan(least);
+    expect(sec).toBeLessThan(most);
+  });
+  it('ends on the name of the game', () => {
+    expect(shots.filter(({ s }) => s.title !== undefined)).toEqual([shots.at(-1)]);
+  });
+});
+
+describe('films', () => {
+  it('add up one slow motion', () => {
     const r: [number, number][] = [[0, 1], [2, 0], [4, 0]];
     expect(elapsed(r, 2)).toBeCloseTo(BEAT);
     expect(elapsed(r, 9)).toBeCloseTo(BEAT);
     expect(speedAt(r, 1)).toBeCloseTo(0.5);
   });
 
-  it('reads back what was packed', () => {
+  it('read back what was packed', () => {
     const w = 2, frames = 30, poses = new Float32Array(frames * w * POSE_N);
     for (let i = 0; i < poses.length; i++) poses[i] = STEPS.includes(i % POSE_N) ? Math.floor(i / 97) % SURFACES.length : Math.sin(i * 0.7) * 40;
     const one: Reel = { a: { cast: ['PLAYER', 'TANK'], hz: 60, frames, mark: 0.2, beats: [{ t: 0.1, who: 1, type: 'land', k: 0.5 }], poses } }, two = readReel(packReel(one)).a;

@@ -2,7 +2,7 @@ import { GameAudio } from '../audio/audio';
 import { buildSpec } from '../data/career';
 import { findEvent, type EventDef } from '../data/events';
 import { TRACKS, type TrackId } from '../data/tracks';
-import type { Opening } from '../film/opening';
+import type { FilmPlayer } from '../film/player';
 import type { BikeView } from '../render/bikeview';
 import type { QualityId } from '../render/post';
 import { lookFor, sunOf, type Look, type WeatherId } from '../render/sky';
@@ -14,12 +14,12 @@ import { WorldLoader, type World } from '../world/loader';
 import { nextEvent, scoreTour, settle, type Outcome } from './career';
 import { Input } from './input';
 import { Paddock } from './paddock';
-import { ASSIST, defaultProfile, packSave, restoreSave, saveGhost, saveProfile, wipe, type Backup, type Profile } from './save';
+import { ASSIST, defaultProfile, packSave, playerLivery, restoreSave, saveGhost, saveProfile, wipe, type Backup, type Profile } from './save';
 import { Session } from './session';
 
 export type State = 'BOOT' | 'FILM' | 'MENU' | 'LOADING' | 'RACE' | 'RESULT' | 'REPLAY' | 'PHOTO';
-/** Remembered with the riding tips a player has already had. */
-const SEEN = 'opening';
+export type FilmId = 'opening' | 'ending';
+const FILM = { opening: () => import('../film/script').then((m) => m.OPENING), ending: () => import('../film/ending').then((m) => m.ENDING) };
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 /** Evening light without floodlights, so the first daytime race reuses every shader. */
 const menuLook = (t: TrackId): Look => ({ ...lookFor(t, 'DUSK'), lamps: 0, envI: 0.95, exposure: 1.18 });
@@ -33,7 +33,7 @@ export class App {
   state: State = 'BOOT';
   session: Session | null = null;
   paddock: Paddock | null = null;
-  film: Opening | null = null;
+  film: FilmPlayer | null = null;
   outcome: Outcome | null = null;
   tourResult: ReturnType<typeof scoreTour> | null = null;
   inTour = false;
@@ -48,7 +48,7 @@ export class App {
 
   constructor(canvas: HTMLCanvasElement, private readonly root: HTMLElement, public profile: Profile, private readonly loader: WorldLoader) {
     const first = nextEvent(this.profile).track;
-    if (this.openingDue) void import('../film/script').then(({ ACTS: [a] }) => this.loader.ground(a.track, sunOf(a.look)));
+    if (this.openingDue) void FILM.opening().then(({ acts: [a] }) => this.loader.ground(a.track, sunOf(a.look)));
     else void this.loader.ground(first, sunOf(menuLook(first)));
     this.stage = new Stage(canvas, (gpu) => {
       this.gpu = gpu;
@@ -119,28 +119,32 @@ export class App {
     this.ui.loading('Riding Dirty', 'Fuelling up');
     this.frameLoop();
     await this.stage.init((f) => this.ui.progress(f * 0.4));
-    if (this.openingDue) await this.opening(true);
+    if (this.openingDue) await this.watch('opening', true);
     else await this.toMenu(true, 0.4);
   }
 
-  // ------------------------------------------------------------------ opening
-  /** Once for every rider, unless they asked for less movement. `?menu` goes straight to the menu, for the tools. */
-  private get openingDue() {
+  // ------------------------------------------------------------------ films
+  /** Once for every rider, unless they asked for less movement. Films already seen are remembered with the riding tips. */
+  private due(id: FilmId) {
     const p = this.profile;
-    return !p.hintsSeen.includes(SEEN) && p.settings.motion && !new URLSearchParams(location.search).has('menu');
+    return !p.hintsSeen.includes(id) && p.settings.motion;
   }
-  /** The opening film, then the menu. `boot` waits for a key first: browsers keep the sound off until there is one. */
-  async opening(boot = false) {
+  /** `?menu` goes straight to the menu, for the tools. */
+  private get openingDue() {
+    return this.due('opening') && !new URLSearchParams(location.search).has('menu');
+  }
+  /** A film, then the menu. `boot` waits for a key first: browsers keep the sound off until there is one. */
+  async watch(id: FilmId, boot = false) {
     const n = ++this.stamp, p = this.profile;
     this.endSession();
     this.paddock?.dispose();
     this.paddock = null;
     this.state = 'LOADING';
-    if (!boot) this.ui.loading('Opening', 'Best with the sound on');
+    if (!boot) this.ui.loading(id === 'opening' ? 'Opening' : 'Riding home', 'Best with the sound on');
     let screen: FilmUi | null = null, shown = false;
     try {
-      const { Opening: Film } = await import('../film/opening');
-      const film = (this.film = new Film({
+      const [{ FilmPlayer: Player }, script] = await Promise.all([import('../film/player'), FILM[id]()]);
+      const film = (this.film = new Player(script, {
         stage: this.stage, audio: this.audio, profile: p, riders: this.riders,
         scene: async (track, look) => {
           await this.enter(track, look, 'FILM', boot && !screen ? 0.4 : 0, false, true);
@@ -152,7 +156,7 @@ export class App {
       await film.load();
       if (boot) await this.ui.pressStart();
       if (n !== this.stamp) return;
-      if (!p.hintsSeen.includes(SEEN)) p.hintsSeen.push(SEEN);
+      if (!p.hintsSeen.includes(id)) p.hintsSeen.push(id);
       this.save();
       this.stage.pace.settle();
       this.state = 'FILM';
@@ -161,8 +165,8 @@ export class App {
       await played;
       shown = true;
     } catch (e) {
-      // the game matters more than its trailer
-      console.warn('The opening stopped:', e);
+      // the game matters more than its films
+      console.warn(`The ${id} stopped:`, e);
     }
     this.film = null;
     await this.toMenu(!shown);
@@ -313,20 +317,23 @@ export class App {
       if (g) saveGhost(ev.id, JSON.stringify(g));
     }
     if (this.inTour && p.tour) this.tourResult = scoreTour(p, o.rows);
+    // the first title comes with a new number plate
+    if (this.tourResult?.won && p.toursWon === 1) this.riders.get('PLAYER')?.setLivery(playerLivery(p));
     this.save();
     this.state = 'RESULT';
     this.hud.hide(true);
     this.audio.intensity(1);
     this.ui.results();
   }
-  /** Next tour round, or the paddock when there is none. */
+  /** Next tour round. After the last one the paddock, by way of the ending the first time it brought the title. */
   nextRound() {
     const t = this.profile.tour, ev = t && t.at < t.rounds.length ? findEvent(t.rounds[t.at]) : undefined;
     if (ev) void this.start(ev, true);
     else {
       this.profile.tour = null;
       this.save();
-      void this.toMenu();
+      if (this.tourResult?.won && this.due('ending')) void this.watch('ending');
+      else void this.toMenu();
     }
   }
 

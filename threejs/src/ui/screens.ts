@@ -10,6 +10,7 @@ import { angryIn } from '../sim/race';
 import { clear, courseOf, h, money, profileStrip, ridersOff, trackMap, weatherName } from './dom';
 
 const MEDAL = ['No medal', 'Bronze', 'Silver', 'Gold'];
+const titles = (n: number) => `${n} title${n === 1 ? '' : 's'}`;
 const FORMAT: Record<EventDef['format'], string> = { RACE: 'Race', PRACTICE: 'Practice', QUALIFY: 'Qualifying', HEAT: 'Heat race', LCQ: 'Qualifier', MAIN: 'Main event', ELIMINATION: 'Elimination', RIVAL: 'Head to head', ENDURANCE: 'Endurance', CLIMB: 'Time trial', LESSON: 'Lesson', TAKEDOWN: 'Grudge match', FREESTYLE: 'Freestyle', SALVAGE: 'Search' };
 
 type Tab = 'bikes' | 'parts' | 'setup' | 'look' | 'sponsors';
@@ -185,7 +186,7 @@ export class Screens {
           this.btn('Garage', () => this.garage('bikes')), this.btn('Settings', () => this.settings(() => this.home())),
         ),
       ),
-      h('footer.tag', h('i.no', p.number), h('div', h('b', p.name), h('span', `${money(p.cash)}, ${p.rep} rep, ${n.gold + n.silver + n.bronze} of ${n.total} medals`)), app.saved ? null : h('em', 'This browser is not storing your progress')),
+      h('footer.tag', h(`i.no${p.toursWon ? '.champ' : ''}`, p.number), h('div', h('b', p.name), h('span', `${money(p.cash)}, ${p.rep} rep, ${n.gold + n.silver + n.bronze} of ${n.total} medals${p.toursWon ? `, ${titles(p.toursWon)}` : ''}`)), app.saved ? null : h('em', 'This browser is not storing your progress')),
     );
   }
 
@@ -282,7 +283,7 @@ export class Screens {
     const word = (v: number) => (e.medalBy === 'place' && v > 1 ? `Top ${v}` : f(v));
     const all: [string, string][] = [['Gold', word(g)], ['Silver', word(s)], ['Bronze', word(b)]];
     // small fields have fewer places to give medals for
-    return e.custom ? all.filter((_, i) => !i || e.medals[i] !== e.medals[i - 1]) : all;
+    return all.filter((_, i) => !i || e.medals[i] !== e.medals[i - 1]);
   }
   private detail(box: HTMLElement, e: EventDef, go: () => void) {
     const p = this.app.profile, lock = lockReason(p, e), rec = recordFor(p, e), c = courseOf(e.track), L = e.lesson;
@@ -333,6 +334,7 @@ export class Screens {
     }, { cls: k === 3 ? 'chip.sel' : 'chip' }));
     this.show('solo', back, h('div.veil'), this.head('Tour', back), h('section.sheet',
       h('h2', 'Race for the district title'), h('p', 'The same twelve riders at every round. Points go down to last place, and the most points at the end takes the title and a bonus.'),
+      p.toursWon ? h('p.held', h('i.no.champ', p.number), h('b', p.toursWon === 1 ? 'District champion' : `District champion, ${titles(p.toursWon)}`)) : null,
       h('div.chips', ...opts), body,
       locked ? h('p.lock', `Reach ${TOUR_REP} rep to enter (you have ${p.rep})`) : this.btn('Start tour', () => {
         startTour(p, n);
@@ -483,7 +485,7 @@ export class Screens {
       pick('Race your best run', 'ghost', yes, 'Shows a ghost and a live gap');
       pick('Speed in', 'units', [['KMH', 'km/h'], ['MPH', 'mph']]);
       pick('Riding tips', 'hints', yes);
-      if (!app.session) body.append(h('div.opt', h('div', h('b', 'Opening film')), h('div.chips', this.btn('Watch it again', () => void app.opening(), { cls: 'chip' }))));
+      if (!app.session) body.append(h('div.opt', h('div', h('b', app.profile.toursWon ? 'Films' : 'Opening film')), h('div.chips', ...(app.profile.toursWon ? [['opening', 'Opening'], ['ending', 'Ending']] as const : [['opening', 'Watch it again']] as const).map(([id, label]) => this.btn(label, () => void app.watch(id), { cls: 'chip' })))));
       const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, 'aria-label': 'Save file' }) as HTMLInputElement, here = () => this.settings(back, tab);
       file.onchange = () => {
         const f = file.files?.[0];
@@ -601,24 +603,24 @@ export class Screens {
       else if (o.medal === 3 && !L && n.id !== ev.id) acts.push(this.btn(['Next: ', n.name], () => void app.start(n), { cls: 'primary', first: true }), this.btn('Ride again', () => app.restart(), { cls: 'second' }));
       else acts.push(this.btn('Ride again', () => app.restart(), { cls: 'primary', first: true }));
     }
-    acts.push(this.btn('Watch replay', () => app.replay(), { cls: 'second' }), this.btn(tour && !tr?.done ? 'Paddock' : 'Paddock', () => {
-      if (tr?.done) app.profile.tour = null;
+    acts.push(this.btn('Watch replay', () => app.replay(), { cls: 'second' }));
+    if (!tr?.done) acts.push(this.btn('Paddock', () => {
       app.save();
       void app.toMenu();
     }, { cls: 'second', back: true }));
     const lead = o.rows[0]?.time ?? null;
-    const table = tour ? h('div.board2', h('h2', tr?.done ? (tr.won ? 'You are the district champion' : 'Final standings') : 'Tour standings'), this.standings()) : o.of > 1 && !L ? h('div.board2', h('h2', ev.format === 'TAKEDOWN' ? 'Riders kicked off' : 'Finishing order'), h('ol.standings', ...o.rows.map((r) => h(`li${r.player ? '.me' : ''}${r.out ? '.dim' : ''}`, h('span', r.name), h('b', ev.format === 'TAKEDOWN' ? r.downs : r.out ? 'Out' : r.time === null ? '' : r.place === 1 || lead === null ? formatTime(r.time, 1) : `+${(r.time - lead).toFixed(1)}`))))) : null;
+    const table = tour ? h('div.board2', h('h2', tr?.done ? (tr.won ? (app.profile.toursWon > 1 ? `District champion, ${titles(app.profile.toursWon)}` : 'You are the district champion') : 'Final standings') : 'Tour standings'), this.standings()) : o.of > 1 && !L ? h('div.board2', h('h2', ev.format === 'TAKEDOWN' ? 'Riders kicked off' : 'Finishing order'), h('ol.standings', ...o.rows.map((r) => h(`li${r.player ? '.me' : ''}${r.out ? '.dim' : ''}`, h('span', r.name), h('b', ev.format === 'TAKEDOWN' ? r.downs : r.out ? 'Out' : r.time === null ? '' : r.place === 1 || lead === null ? formatTime(r.time, 1) : `+${(r.time - lead).toFixed(1)}`))))) : null;
     this.show('results', null, h('div.veil'),
       h('section.score',
         h('div.big', h('div.bigno', h('b', main), h('span', sub)), this.medal(o.medal, true)),
         h('p.evname', ev.name, o.newBest && o.prevBest !== null ? h('em', 'New best') : null),
         !o.failed && o.medal < 3 ? h('p.next', `${MEDAL[up.lastIndexOf(target) + 1]} needs ${fmt(target)}`) : null,
-        ...o.notes.map((n) => h('p.newnote', n)), tr?.won ? h('p.newnote', `Title bonus ${money(tr.prize)}`) : null,
+        ...o.notes.map((n) => h('p.newnote', n)), tr?.won ? h('p.newnote', `Title bonus ${money(tr.prize)}`) : null, tr?.won && app.profile.toursWon === 1 ? h('p.newnote', 'The champion\'s black and gold plate is yours') : null,
         o.lines.length ? h('table.pay', h('tbody', ...o.lines.map((l) => h('tr', h('td', l.label), h('td', l.cash ? money(l.cash) : ''), h('td', l.rep ? `${l.rep} rep` : ''))), h('tr.sum', h('td', 'Total'), h('td', money(o.cash)), h('td', o.rep ? `${o.rep} rep` : '')))) : null,
         h('dl.facts', ...stats.flatMap(([a, c]) => [h('dt', a), h('dd', c)])),
         h('div.acts', ...acts)),
       table);
-    this.onBack = () => void app.toMenu(false, 0, ev.custom && !tour ? () => this.custom() : undefined);
+    this.onBack = () => (tr?.done ? app.nextRound() : void app.toMenu(false, 0, ev.custom && !tour ? () => this.custom() : undefined));
   }
 
   // ------------------------------------------------------------ replay and photo

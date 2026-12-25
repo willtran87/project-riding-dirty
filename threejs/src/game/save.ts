@@ -106,7 +106,8 @@ export function sanitize(raw: unknown): Profile {
   if (s.binds) for (const k of Object.keys(binds) as Action[]) if (Array.isArray(s.binds[k]) && s.binds[k].every((x) => typeof x === 'string')) binds[k] = s.binds[k].slice(0, 3);
     // an action added since this was saved must not take a key the rider already uses
     else binds[k] = binds[k].filter((c) => !Object.values(s.binds!).some((v) => Array.isArray(v) && v.includes(c)));
-  const t = r.tour;
+  // a finished tour has been paid out: closing the page on its results must not bring the last round back
+  const t = r.tour && num(r.tour.at, 0, 5, 0) < (r.tour.rounds?.length ?? 0) ? r.tour : null;
   return {
     v: 1,
     name: (typeof r.name === 'string' ? r.name : d.name).replace(/[^\p{L}\p{N} .'-]/gu, '').slice(0, 14).trim() || d.name,
@@ -117,7 +118,7 @@ export function sanitize(raw: unknown): Profile {
     sponsors: Object.fromEntries(SPONSORS.map((x) => [x.id, Math.round(num(r.sponsors?.[x.id], 0, 1e5, 0))])),
     weekend: { gate: typeof r.weekend?.gate === 'number' ? Math.round(clamp(r.weekend.gate, 0, 11)) : null, transferred: !!r.weekend?.transferred },
     tour: t && Array.isArray(t.rounds) && t.rounds.length > 1 && t.rounds.length <= 5 && t.rounds.every((x) => typeof x === 'string') ? { rounds: t.rounds, at: Math.round(num(t.at, 0, t.rounds.length - 1, 0)), points: t.points && typeof t.points === 'object' ? t.points : {} } : null,
-    toursWon: num(r.toursWon, 0, 1e6, 0), feuds: Object.fromEntries(RIDERS.map((x) => [x.id, Math.round(num(r.feuds?.[x.id], 0, 3, 0))] as const).filter(([, n]) => n > 0)), custom: fixCustom(r.custom), lastEvent: typeof r.lastEvent === 'string' ? r.lastEvent : d.lastEvent, hintsSeen: Array.isArray(r.hintsSeen) ? r.hintsSeen.filter((x) => typeof x === 'string') : [],
+    toursWon: Math.round(num(r.toursWon, 0, 1e6, 0)), feuds: Object.fromEntries(RIDERS.map((x) => [x.id, Math.round(num(r.feuds?.[x.id], 0, 3, 0))] as const).filter(([, n]) => n > 0)), custom: fixCustom(r.custom), lastEvent: typeof r.lastEvent === 'string' ? r.lastEvent : d.lastEvent, hintsSeen: Array.isArray(r.hintsSeen) ? r.hintsSeen.filter((x) => typeof x === 'string') : [],
     settings: {
       quality: oneOf(s.quality, ['AUTO', 'LOW', 'MEDIUM', 'HIGH', 'ULTRA'] as const, 'AUTO'), master: num(s.master, 0, 1, D.master), music: num(s.music, 0, 1, D.music), sfx: num(s.sfx, 0, 1, D.sfx), units: oneOf(s.units, ['KMH', 'MPH'] as const, 'KMH'),
       level: oneOf(s.level, [0, 1, 2] as const, 1), assist: oneOf(s.assist, [0, 1, 2] as const, 1), manual: !!s.manual, camera: oneOf(s.camera, ['CHASE', 'CLOSE', 'HELMET'] as const, 'CHASE'), fov: num(s.fov, 50, 85, 62), shake: num(s.shake, 0, 1, 1),
@@ -223,7 +224,8 @@ export function restoreSave(b: Backup): boolean {
 }
 
 export function playerLivery(p: Profile): Livery {
-  const c: Palette = PALETTES.find((x) => x.id === p.palette) ?? PALETTES[0], plate = c.id === 'PRIVATEER' ? '#ffc61a' : '#f6f4ec';
-  return { number: p.number, name: p.name, paint: c.paint, second: c.second, accent: c.accent, plate, ink: inkOn(plate), jersey: c.jersey, jersey2: c.jersey2, pants: c.pants, helmet: c.helmet, decal: p.decal, sponsor: p.sponsor };
+  // the champion's plate is black and gold, whatever the paint
+  const c: Palette = PALETTES.find((x) => x.id === p.palette) ?? PALETTES[0], champ = p.toursWon > 0, plate = champ ? '#15191f' : c.id === 'PRIVATEER' ? '#ffc61a' : '#f6f4ec';
+  return { number: p.number, name: p.name, paint: c.paint, second: c.second, accent: c.accent, plate, ink: champ ? '#ffc61a' : inkOn(plate), jersey: c.jersey, jersey2: c.jersey2, pants: c.pants, helmet: c.helmet, decal: p.decal, sponsor: p.sponsor };
 }
 export const ASSIST = [0.12, 0.55, 0.85];

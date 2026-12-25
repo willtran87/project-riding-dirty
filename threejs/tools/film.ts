@@ -1,11 +1,11 @@
-// Records the riding in the opening from real races and writes public/film/opening.bin: npm run film.
+// Records the riding in the films from real races and writes public/film/*.bin: npm run film.
 // Do this again after changing the tracks or how bikes ride. tests/film.test.ts fails when the two no longer agree.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { lerp, sat } from '../src/core/math';
+import { clamp, lerp, sat } from '../src/core/math';
 import { findEvent, type EventDef } from '../src/data/events';
 import { packReel, type Beat, type Reel, type Take } from '../src/film/reel';
-import type { Controls } from '../src/sim/bike';
+import type { Bike, Controls } from '../src/sim/bike';
 import { Driver } from '../src/sim/driver';
 import { POSE as P, POSE_N } from '../src/sim/pose';
 import type { Race } from '../src/sim/race';
@@ -39,7 +39,30 @@ const tricks: Hand = (r, c) => {
   if (b.air > 0.14 && b.toLand > 0.42) c.trick = 'SUPERMAN';
 };
 
-const RUNS: Run[] = [
+/** Metres one rider is up the road from another, + is ahead. */
+const ahead = (a: Bike, b: Bike) => {
+  const d = a.proj.s - b.proj.s, L = a.course.length;
+  return a.course.closed ? d - Math.round(d / L) * L : d;
+};
+/** Riders who keep the hero company instead of racing: metres ahead of them, and across from their line. Too `keen` to hold their place and they overcook the corners. */
+const together = (posts: Record<string, [number, number]>, pace: number, keen: number, from: (r: Race) => boolean = () => true) => (r: Race) => {
+  const P = r.player, prof = P.bike.course.speedProfile(pace);
+  for (const [id, [up, lane]] of Object.entries(posts)) {
+    const e = who(r, id), d = e.driver, ride = d.update.bind(d), kick = e.bike.startKick.bind(e.bike);
+    e.bike.startKick = (side) => !from(r) && kick(side);
+    d.update = (dt, own) => {
+      if (!from(r)) return ride(dt, own);
+      d.skill = { ...d.skill, corner: 1, consistency: 1 };
+      d.push = P.driver.push + clamp((up - ahead(e.bike, P.bike)) * keen, -3.5, 7);
+      d.laneTarget = lane;
+      P.driver.laneTarget = 0;
+      return ride(dt, prof);
+    };
+  }
+};
+const won = (r: Race) => r.player.finish !== null;
+
+const OPENING: Run[] = [
   // alone in the quarry
   { event: ev('QUARRY_TRAIL', { rivals: 0, format: 'CLIMB' }), seed: 5, pace: 0.98, hand: tricks, cuts: [
     { name: 'haul', when: at('PLAYER', 640), before: 6, after: 1.9 },
@@ -62,6 +85,20 @@ const RUNS: Run[] = [
   // the gate, and what comes after it
   { event: ev('MESA_MAIN'), seed: 4, pace: 0.95, cuts: [{ name: 'gate', when: (r) => r.time >= 0, before: 5.9, after: 3.9 }] },
   { event: ev('MESA_MAIN'), seed: 182, pace: 0.93, hand: brawler(), setup: (r) => (who(r, 'TANK').feud = 3), cuts: [{ name: 'payback', cast: ['PLAYER', 'TANK'], when: kicked('PLAYER', 'TANK'), before: 4.6, after: 0.7 }] },
+];
+
+const ENDING: Run[] = [
+  // over the line with Rook and Ember right behind, then Tank comes up alongside
+  { event: ev('MESA_MAIN', { laps: 1 }), seed: 40, pace: 0.93, setup: together({ TANK: [0, 1.9], ROOK: [-2.4, -1.9], EMBER: [-5.5, 0.8] }, 0.93, 0.7, won), cuts: [
+    { name: 'line', cast: ['PLAYER', 'ROOK', 'EMBER', 'SABLE', 'TANK', 'JETT', 'BRICK'], when: won, before: 3.8, after: 5 },
+    { name: 'level', cast: ['PLAYER', 'TANK', 'ROOK', 'EMBER'], when: (r) => won(r) && Math.abs(ahead(who(r, 'TANK').bike, r.player.bike)) < 0.6, before: 1.5, after: 6 },
+  ] },
+  // everyone, on the road the opening began on
+  { event: ev('QUARRY_TRAIL', { rivals: 7, featured: ['TANK', 'ROOK', 'EMBER', 'BRICK', 'NOVA', 'SABLE', 'JETT'] }), seed: 5, pace: 0.96, hand: tricks, setup: together({ TANK: [-3, 2.2], ROOK: [-6, -1.9], EMBER: [-9.5, 1.2], BRICK: [-13, -1.4], NOVA: [-16.5, 2.4], SABLE: [-20, 0], JETT: [-24, 1.8] }, 0.96, 0.4), cuts: [
+    { name: 'road', when: at('PLAYER', 640), before: 6, after: 5 },
+    { name: 'ridge', when: at('PLAYER', 1000), before: 1, after: 7 },
+    { name: 'sky', when: at('PLAYER', 1190), before: 3.2, after: 1.8 },
+  ] },
 ];
 
 function record(run: Run): Reel {
@@ -124,10 +161,12 @@ function blip(k: Take) {
     });
 }
 
-const reel: Reel = Object.assign({}, ...RUNS.map(record));
-blip(reel.gate);
 mkdirSync('public/film', { recursive: true });
-const file = gzipSync(packReel(reel), { level: 9 });
-writeFileSync('public/film/opening.bin', file);
-for (const [name, k] of Object.entries(reel)) console.log(name.padEnd(9), `${((k.frames - 1) / k.hz).toFixed(1)} s, mark ${k.mark}, ${k.cast.length} riders, beats ${k.beats.filter((b) => b.type !== 'land').map((b) => `${b.type}@${b.t}`).slice(0, 8).join(' ')}`);
-console.log(`${(file.length / 1024).toFixed(0)} KB`);
+for (const [film, runs] of Object.entries({ opening: OPENING, ending: ENDING })) {
+  const reel: Reel = Object.assign({}, ...runs.map(record));
+  if (reel.gate) blip(reel.gate);
+  const file = gzipSync(packReel(reel), { level: 9 });
+  writeFileSync(`public/film/${film}.bin`, file);
+  console.log(`${film}: ${(file.length / 1024).toFixed(0)} KB`);
+  for (const [name, k] of Object.entries(reel)) console.log(' ', name.padEnd(9), `${((k.frames - 1) / k.hz).toFixed(1)} s, mark ${k.mark}, ${k.cast.length} riders, beats ${k.beats.filter((b) => b.type !== 'land').map((b) => `${b.type}@${b.t}`).slice(0, 8).join(' ')}`);
+}
