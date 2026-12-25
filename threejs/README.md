@@ -16,7 +16,7 @@ Then open <http://localhost:5178/>.
 | `npm run build` | Type-checks and writes the game to `dist/`. Paths are relative, so it can be hosted from any folder. |
 | `npm run preview` | Serves `dist/` on <http://localhost:5179/> |
 | `npm test` | Headless rules, physics, lesson and save tests (about 35 s) |
-| `npm run smoke` | Opens the built game in a browser, starts and skips the opening film, starts a race, pauses and quits. Run `npm run build` first. |
+| `npm run smoke` | Opens the built game in a browser, starts and skips the opening film, tries two graphics settings, starts a race, pauses and quits. Run `npm run build` first. |
 | `npm run film` | Records the riding in the two films again. Needed after changing a track or how bikes ride. |
 | `npm run assets` | Rebuilds the models with Blender 5. Only needed after changing `blender/`. Add names to build only some, such as `npm run assets -- props people`. |
 
@@ -106,7 +106,7 @@ Neither is video. `npm run film` rides real races headless and keeps the good mo
 
 ## Loading
 
-Everything slow happens at the same time: up to four workers build the land and ground (`src/world/loader.ts`), models download, and shaders compile using stand-ins for a scene that does not exist yet (`src/render/standins.ts`). A new kind of material should get a stand-in too; without one it still works, but its shader compiles when it is first drawn. While the menu is up, the next event's ground, the night shaders and the other tracks are made ready.
+Everything slow happens at the same time: up to four workers build the land and ground (`src/world/loader.ts`), another unpacks the models as they arrive (`src/render/models.ts`), and shaders compile using stand-ins for a scene that does not exist yet (`src/render/standins.ts`). A new kind of material should get a stand-in too; without one it still works, but its shader compiles when it is first drawn. Shading in corners (N8AO) and the picture that smooths edges are only fetched by the graphics settings that use them (`src/render/post.ts`). Painted pictures, such as signs and what riders wear, go to the graphics card before anyone sees them (`Stage.prepare` and `Stage.send`): sent when it first comes into view, one rider's clothes hold up that frame. The engines and the crowd take longest of the sounds to make, so two workers do that as soon as the menu or the opening is ready (`src/audio/loops.ts`), and the first key press does not wait for them. While the menu is up, the next event's ground, the night shaders and the other tracks are made ready.
 
 ## Saves
 

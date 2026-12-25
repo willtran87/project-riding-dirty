@@ -27,9 +27,31 @@ const codeFirst = (): Plugin => ({
   },
 });
 
+/** Smoothing edges takes a picture that only some graphics settings need, and it used to travel inside everyone's code. Make it a file, fetched when it is used. */
+const looseSmaa = (): Plugin => {
+  let done = false;
+  return {
+    name: 'loose-smaa',
+    apply: 'build',
+    transform: {
+      filter: { id: /postprocessing[\\/]build[\\/]index\.js$/ },
+      handler(code) {
+        const [all, name, data] = code.match(/(var areaImageDataURL_default = )"data:image\/png;base64,([^"]+)"/) ?? [];
+        if (!all) return;
+        done = true;
+        const file = this.emitFile({ type: 'asset', name: 'smaa.png', source: Buffer.from(data, 'base64') });
+        return { code: code.replace(all, () => `${name}import.meta.ROLLUP_FILE_URL_${file}`), map: null };
+      },
+    },
+    buildEnd(error) {
+      if (!done && !error) throw new Error('loose-smaa: the picture is no longer where it was in postprocessing');
+    },
+  };
+};
+
 export default defineConfig({
   base: './',
-  plugins: [codeFirst()],
+  plugins: [codeFirst(), looseSmaa()],
   server: { port: 5178, strictPort: true },
   preview: { port: 5179 },
   build: { target: 'es2022', chunkSizeWarningLimit: 1400, assetsInlineLimit: 2048 },

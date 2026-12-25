@@ -274,6 +274,10 @@ export class Stage {
   prepare(w: World) {
     return inSlices(signJobs(this.assets, w.scenery).map((paint) => () => this.renderer.initTexture(paint())));
   }
+  /** Send pictures ahead, a few at a time. Otherwise each goes when it first comes into view, and holds that frame up. */
+  send(pictures: THREE.Texture[]) {
+    return inSlices(pictures.map((t) => () => this.renderer.initTexture(t)));
+  }
   /** Swap in a world. Its ground mesh follows through `view.ground.fill`. */
   enter(world: World, look: Look, lamps = look.lamps > 0.3) {
     this.leave();
@@ -327,7 +331,7 @@ export class Stage {
     if (this.view) {
       this.view.ground.update(this.camera.position);
       this.view.flora.update(this.camera);
-      this.view.props.update(this.camera.position);
+      this.view.props.update(this.camera);
       this.view.updateLamps(focus, sat(this.sky.look.lamps));
     }
     this.fx.update(this.camera);

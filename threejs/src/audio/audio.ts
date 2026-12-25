@@ -1,8 +1,14 @@
 import { clamp, damp, lerp, sat } from '../core/math';
 import type { SurfaceKind } from '../data/tracks';
-import { crowdBuffer, engineBands, noiseBuffer, type EngineBand } from './synth';
+import { noiseBuffer, type Loops, type Samples } from './synth';
+import { makeLoops } from './loops';
 import { Music } from './music';
 
+interface EngineBand {
+  rpm: number;
+  on: AudioBuffer;
+  off: AudioBuffer;
+}
 interface Loop {
   src: AudioBufferSourceNode;
   g: GainNode;
@@ -87,13 +93,16 @@ export class GameAudio {
   private sfx!: GainNode;
   private world!: GainNode;
   private mus!: GainNode;
-  private me!: Engine;
+  private me: Engine | null = null;
   private rivals: Engine[] = [];
   private wind!: Loop;
   private tyre!: Loop;
   private grit!: Loop;
   private rainL!: Loop;
-  private crowd!: Loop;
+  private crowd: Loop | null = null;
+  /** The long sounds on their way, and how many samples a second they were asked for in. */
+  private ahead: { [K in keyof Loops]: Promise<Loops[K]> } | null = null;
+  private rate = 0;
   private noise!: AudioBuffer;
   private vol = { master: 0.8, music: 0.55, sfx: 0.9 };
   private cheer = 0;
@@ -101,6 +110,17 @@ export class GameAudio {
   private muted = false;
   private gritN = 0;
 
+  /**
+   * Make the long sounds while the player is getting ready for the first click or key press. Any sooner and they would hold up the first
+   * picture on a small computer. Only at that press does the browser say how many samples a second the sound card takes, so this goes by
+   * what most of them do. For any other they are made again, and join in a little later.
+   */
+  prepare() {
+    const rate = this.ctx?.sampleRate ?? 48000;
+    if (rate === this.rate || !window.AudioContext) return;
+    this.rate = rate;
+    this.ahead = { engine: makeLoops('engine', rate), crowd: makeLoops('crowd', rate) };
+  }
   /** Browsers only allow sound after a click or key press. */
   unlock() {
     if (this.ctx) {
@@ -126,9 +146,6 @@ export class GameAudio {
     this.sfx = g(this.vol.sfx, this.master);
     this.world = g(0, this.sfx);
     this.mus = g(this.vol.music * 0.8, this.master);
-    const bands = engineBands(c);
-    this.me = new Engine(c, bands, this.world, [0, 1, 2, 3, 4]);
-    for (let i = 0; i < 3; i++) this.rivals.push(new Engine(c, bands, this.world, [1, 2, 3]));
     this.noise = noiseBuffer(c, 2.5, 'white');
     const pink = noiseBuffer(c, 3, 'pink', 8);
     const loop = (b: AudioBuffer, type: BiquadFilterType, f: number, q: number, to: AudioNode): Loop => {
@@ -146,11 +163,24 @@ export class GameAudio {
     this.tyre = loop(pink, 'bandpass', 600, 0.7, this.world);
     this.grit = loop(this.noise, 'bandpass', 2600, 1.4, this.world);
     this.rainL = loop(pink, 'highpass', 900, 0.4, this.world);
-    this.crowd = loop(crowdBuffer(c), 'lowpass', 3400, 0.4, this.world);
     this.music = new Music(c, this.mus);
     this.music.level = this.wantLevel;
     this.music.start();
     document.addEventListener('visibilitychange', () => void (document.hidden ? c.suspend() : c.resume()));
+    // the engines and the crowd come in when they are ready, and `update` sets how loud they are from then on
+    this.prepare();
+    const buffer = (channels: Samples[]) => {
+      const b = c.createBuffer(channels.length, channels[0].length, c.sampleRate);
+      channels.forEach((d, i) => b.copyToChannel(d, i));
+      return b;
+    };
+    void this.ahead?.engine.then((loops) => {
+      const bands = loops.map(({ rpm, on, off }) => ({ rpm, on: buffer([on]), off: buffer([off]) }));
+      this.me = new Engine(c, bands, this.world, [0, 1, 2, 3, 4]);
+      for (let i = 0; i < 3; i++) this.rivals.push(new Engine(c, bands, this.world, [1, 2, 3]));
+    });
+    void this.ahead?.crowd.then((loops) => (this.crowd = loop(buffer(loops), 'lowpass', 3400, 0.4, this.world)));
+    this.ahead = null;
   }
   volumes(master: number, music: number, sfx: number) {
     this.vol = { master, music, sfx };
@@ -189,7 +219,7 @@ export class GameAudio {
     if (!c || this.muted) return;
     const t = c.currentTime, set = (p: AudioParam, v: number, k = 0.05) => p.setTargetAtTime(v, t, k);
     const load = l.crashed ? 0 : sat(l.throttle * 0.95 + (l.boost ? 0.3 : 0));
-    this.me.set(l.rpm, load, (l.helmet ? 0.42 : 0.36) * (l.own ?? 1), 0, (l.helmet ? 2400 : 3600) + load * 5200 + l.rpm * 1800);
+    this.me?.set(l.rpm, load, (l.helmet ? 0.42 : 0.36) * (l.own ?? 1), 0, (l.helmet ? 2400 : 3600) + load * 5200 + l.rpm * 1800);
     for (let i = 0; i < this.rivals.length; i++) {
       const o = l.others[i];
       if (!o || o.dist > 70) this.rivals[i].mute();
@@ -205,6 +235,7 @@ export class GameAudio {
     set(this.grit.g.gain, this.gritN * 0.16 * (0.6 + Math.random() * 0.8), 0.012);
     set(this.rainL.g.gain, l.rain * 0.16, 0.4);
     this.cheer = Math.max(0, this.cheer - dt * 0.45);
+    if (!this.crowd) return;
     set(this.crowd.g.gain, l.crowd * (0.1 + this.cheer * 0.5), 0.12);
     set(this.crowd.src.playbackRate, 1 + this.cheer * 0.14, 0.2);
   }

@@ -3,7 +3,9 @@ import { SunLightShadow } from 'three/examples/jsm/lights/SunLightShadow.js';
 
 /** Riders are on a layer of their own, so shadow passes can draw them apart from the scenery. */
 export const RIDER_LAYER = 1;
-const SCENERY = 1, RIDERS = 1 << RIDER_LAYER, ALL = SCENERY | RIDERS;
+/** Things on this layer are never seen themselves, only their shadows are. */
+export const SHADOW_LAYER = 2;
+const SCENERY = 1 | (1 << SHADOW_LAYER), RIDERS = 1 << RIDER_LAYER, ALL = SCENERY | RIDERS;
 /** How far the camera may move (metres) or turn (cosine) before kept shadows no longer cover the view. */
 const MOVED = 3, TURNED = Math.cos(THREE.MathUtils.degToRad(4));
 

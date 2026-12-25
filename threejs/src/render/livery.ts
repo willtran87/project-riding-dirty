@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { inkOn, luminance } from '../core/colour';
 import { canvasTex, text } from './signs';
-import { SLOTS, type Slot } from './assets';
+import { SLOTS, type Slot } from './models';
 
 export type DecalId = 'CLEAN' | 'STRIPES' | 'CHECKERS' | 'TOPO' | 'LIGHTNING';
 export type SponsorId = 'NONE' | 'DUSTLINE' | 'WILDBRUSH' | 'SUNDOWN' | 'IRONHIDE';

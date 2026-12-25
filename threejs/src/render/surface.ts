@@ -1,8 +1,6 @@
 import * as THREE from 'three';
+import { LAYERS } from './models';
 
-/** Layers of textures/surface.webp, in the order blender/surfaces.py paints them. A model's material names its layer after a "|". */
-const LAYERS = ['none', 'paint', 'steel', 'rust', 'wood', 'bark', 'birch', 'straw', 'concrete', 'tin', 'cloth', 'rubber', 'gravel', 'rock', 'shingle', 'rings', 'cactus'];
-export const layerOf = (material: string) => Math.max(0, LAYERS.indexOf(material.split('|')[1] ?? 'none'));
 export const ROCK_LAYER = LAYERS.indexOf('rock');
 
 export async function loadSurfaces(url: string) {
