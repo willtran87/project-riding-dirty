@@ -15,7 +15,7 @@ import type { FilmUi } from '../ui/film';
 import type { World } from '../world/loader';
 import { fitFov, type Frame, type Lens } from './camera';
 import { fetchReel, lengthOf, sampleTake, type Reel, type Take } from './reel';
-import { ACTS, BEAT, beatsOf, elapsed, speedAt, startOf, type Act, type Shot } from './script';
+import { BEAT, beatsOf, elapsed, speedAt, startOf, type Act, type Film, type Shot } from './script';
 
 export interface Host {
   stage: Stage;
@@ -31,8 +31,8 @@ const V = new THREE.Vector3(), X = new THREE.Vector3(0, 1, 0);
 /** Film stock, and what the game goes back to. */
 const STOCK = { sat: 1.12, con: 1.2, vig: 0.5, grain: 0.03 }, PLAIN = { sat: 1.2, con: 1.16, vig: 0.34, grain: 0.012 };
 
-/** Plays the opening: recorded riding, filmed live by the cameras in script.ts, in time with the score. */
-export class Opening {
+/** Plays a film: recorded riding, filmed live by the cameras in its script, in time with the score. */
+export class FilmPlayer {
   /** Skipped or finished: nothing more will be drawn. */
   over = false;
   private reel!: Reel;
@@ -59,13 +59,13 @@ export class Opening {
   private done: () => void = () => undefined;
   private waits: (() => void)[] = [];
 
-  constructor(private readonly host: Host, private readonly ui: FilmUi) {}
+  constructor(private readonly script: Film, private readonly host: Host, private readonly ui: FilmUi) {}
 
   /** Everything the first act needs. The rest is fetched while it plays. */
   async load() {
-    const [reel] = await Promise.all([fetchReel('./film/opening.bin'), this.place(ACTS[0])]);
+    const { file, acts: [first] } = this.script, [reel] = await Promise.all([fetchReel(file), this.place(first)]);
     this.reel = reel;
-    this.warmUp(ACTS[0]);
+    this.warmUp(first);
   }
   private async place(a: Act) {
     this.world = await this.host.scene(a.track, a.look);
@@ -81,16 +81,16 @@ export class Opening {
   }
 
   async play() {
-    const { audio, stage } = this.host;
+    const { audio, stage } = this.host, { acts } = this.script;
     this.score = audio.lend((c, out) => new Score(c, out));
     audio.riding(true);
     stage.post.tune(STOCK);
     this.ui.open();
     try {
-      for (const [i, a] of ACTS.entries()) {
+      for (const [i, a] of acts.entries()) {
         if (!this.over) await this.set(a);
         if (this.over) break;
-        const next = ACTS[i + 1];
+        const next = acts[i + 1];
         if (next && next.track !== a.track) this.host.ahead(next.track, next.look);
         await this.roll(a);
       }
@@ -126,7 +126,7 @@ export class Opening {
 
   /** Black, for as long as the next place takes to build. */
   private async set(a: Act) {
-    const first = a === ACTS[0];
+    const first = a === this.script.acts[0];
     this.act = null;
     this.ui.dark(true);
     if (a.id === 'storm') this.host.audio.thunder();
@@ -182,7 +182,7 @@ export class Opening {
       this.t = Math.max(0, this.t + (Math.abs(off) > 0.12 ? off : clamp(off * 0.08, -0.02 * real, 0.02 * real)));
     }
     if (this.t >= beatsOf(this.act) * BEAT) {
-      if (this.act !== ACTS[ACTS.length - 1]) this.ui.dark(true);
+      if (this.act !== this.script.acts.at(-1)) this.ui.dark(true);
       this.act = null;
       return this.done();
     }
@@ -203,6 +203,7 @@ export class Opening {
     const k = this.take!, was = this.at, now = clamp(k.mark + startOf(s) + elapsed(s.rate, b), 0, lengthOf(k)), dt = Math.max(0, now - was), speed = speedAt(s.rate, b);
     this.at = now;
     const f = this.frameAt(s, b);
+    for (const [who, from] of s.cheer ?? []) this.views[who].mood = b >= from ? 'cheer' : 'ride';
     this.pose(now);
     this.views.forEach((v, w) => this.show(v, w, dt));
     this.beats(k, was, now, speed);
@@ -250,8 +251,8 @@ export class Opening {
       const v = this.view(id);
       this.poses[w] ??= new Float32Array(POSE_N);
       this.before[w] ??= new Float32Array(POSE_N);
-      v.mood = s.mood ?? 'ride';
-      v.dirt = this.act!.id === 'storm' ? 0.3 : 0.1;
+      v.mood = s.cheer?.some(([who, from]) => who === w && from <= 0) ? 'cheer' : s.mood ?? 'ride';
+      v.dirt = this.act!.dirt ?? 0.1;
       v.setDirtColour(dirt);
       stage.scene.add(v.root);
       return v;
@@ -366,8 +367,8 @@ export class Opening {
     l.slide = p[P.SLIDE];
     l.crashed = p[P.CRASH] > 0;
     l.rain = stage.sky.look.rain;
-    l.wind = this.act!.id === 'dawn' ? 3.2 : stage.sky.look.wind;
-    l.crowd = this.act!.id === 'gate' && speed > 0.5 ? 0.5 : 0;
+    l.wind = this.act!.wind ?? stage.sky.look.wind;
+    l.crowd = speed > 0.5 ? this.act!.crowd ?? 0 : 0;
     l.others = this.poses.slice(0, this.take!.cast.length).map((q, i) => {
       const dx = q[P.X] - c.x, dz = q[P.Z] - c.z, d = Math.hypot(dx, dz) || 1;
       return { i, rpm: q[P.RPM] * slow, throttle: q[P.THR], dist: speed > 0.05 && q[P.CRASH] <= 0 ? d : 999, pan: (dx * e[0] + dz * e[2]) / d, closing: ((Math.sin(q[P.YAW]) * dx + Math.cos(q[P.YAW]) * dz) / d) * q[P.VT] * speed };
@@ -377,7 +378,7 @@ export class Opening {
 
   /** Stops on one frame, for checking a shot: act, then beats into it. Plays the shot up to there, so falls look right. */
   still(act: number, beat: number) {
-    const a = (this.act = ACTS[act]), to = beat * BEAT, { i, b } = this.find(a, to);
+    const a = (this.act = this.script.acts[act]), to = beat * BEAT, { i, b } = this.find(a, to);
     if (i !== this.shot || to < this.t) {
       this.shot = -1;
       this.t = to - b * BEAT + 1e-4;

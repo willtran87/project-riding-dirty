@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PALETTES } from '../src/data/career';
 import { customEvent, EVENTS, findEvent, fixCustom, type EventDef } from '../src/data/events';
 import { buy, KNOCK_PAY, lockReason, medalCount, nextEvent, scoreTour, settle, startTour, TOUR_ROUNDS } from '../src/game/career';
-import { defaultProfile, loadGhost, loadProfile, packSave, readSave, restoreSave, sanitize, saveGhost, saveProfile, type Backup } from '../src/game/save';
+import { defaultProfile, loadGhost, loadProfile, packSave, playerLivery, readSave, restoreSave, sanitize, saveGhost, saveProfile, type Backup } from '../src/game/save';
 import type { Classified, Race } from '../src/sim/race';
 
 /** Just enough of a finished race for settle() to read. */
@@ -99,6 +100,35 @@ describe('career', () => {
     expect(end).toMatchObject({ done: true, won: true });
     expect(p.cash).toBe(cash + end.prize);
     expect(p.toursWon).toBe(1);
+  });
+  it('does not bring a finished tour back when the page is closed on its results', () => {
+    const p = defaultProfile(), rows = finished('QUARRY_TRAIL').classify(), again = () => sanitize(JSON.parse(JSON.stringify(p)));
+    startTour(p, 2);
+    scoreTour(p, rows);
+    expect(again().tour).toEqual(p.tour);
+    scoreTour(p, rows);
+    expect(again()).toMatchObject({ tour: null, toursWon: 1 });
+  });
+  it('gives the champion another number plate, whatever the paint', () => {
+    const p = defaultProfile(), look = () => playerLivery(p), before = look();
+    p.toursWon = 1;
+    expect(look()).toEqual({ ...before, plate: look().plate, ink: look().ink });
+    expect(look().plate).not.toBe(before.plate);
+    const plate = look().plate;
+    p.palette = PALETTES[1].id;
+    expect(look().plate).toBe(plate);
+  });
+  it('does not keep sending the rider back to a race only a win counts in', () => {
+    const p = defaultProfile(), seen: string[] = [];
+    for (let i = 0; i < 80 && nextEvent(p).id !== 'DAILY'; i++) {
+      const e = nextEvent(p), rook = e.id === 'MESA_RIVAL';
+      seen.push(e.id);
+      settle(p, finished(e.id, rook && seen.filter((x) => x === e.id).length < 2 ? { place: 2, medal: 0 } : { place: e.transfer ?? 1, medal: rook ? 3 : seen.filter((x) => x === e.id).length > 1 ? 3 : 1 }));
+    }
+    const at = seen.indexOf('MESA_RIVAL');
+    expect(at).toBeGreaterThan(-1);
+    expect(seen[at + 1]).not.toBe('MESA_RIVAL');
+    expect(p.records.MESA_RIVAL.medal).toBe(3);
   });
 });
 

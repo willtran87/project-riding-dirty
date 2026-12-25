@@ -44,9 +44,11 @@ export function lockReason(p: Profile, e: EventDef): string | null {
 export function nextEvent(p: Profile): EventDef {
   const order = ['QUARRY_TRAIL', 'MESA_PRACTICE', 'MESA_QUALIFY', 'MESA_HEAT', 'MESA_MAIN', 'MESA_GRUDGE', 'PINE_RIDGE', 'FREESTYLE', 'MESA_RHYTHM', 'MESA_ELIMINATION', 'QUARRY_CLIMB', 'MESA_RIVAL', 'PINE_STORM', 'MESA_SIX', 'SALVAGE'];
   if (p.records.MESA_HEAT?.runs && !p.weekend.transferred && !p.records.MESA_MAIN) return EVENTS.find((x) => x.id === 'MESA_LCQ')!;
+  // where only a win counts there is no easy first medal, so offer it once and come back to it with the golds
+  const later = (e: EventDef) => e.medals[0] === e.medals[2] && (p.records[e.id]?.runs ?? 0) > 0;
   for (const min of [1, 3]) for (const id of order) {
     const e = EVENTS.find((x) => x.id === id)!;
-    if (!lockReason(p, e) && (p.records[id]?.medal ?? 0) < min) return e;
+    if (!lockReason(p, e) && (p.records[id]?.medal ?? 0) < min && !(min === 1 && later(e))) return e;
   }
   return rotating('DAILY');
 }
