@@ -4,7 +4,7 @@ A 3D dirt-bike racing game that runs in your browser. Three tracks, eleven rival
 
 **[Play it now](https://willtran87.github.io/project-riding-dirty/)**. There is nothing to install. It works with a keyboard, a gamepad or a touch screen, in any browser with WebGL 2.
 
-![Two riders kicking each other at speed on Red Mesa MX](docs/images/kick.jpg)
+![Kicking the rider alongside at Red Mesa MX](docs/images/kick.jpg)
 
 ## Riding dirty
 
@@ -17,6 +17,12 @@ Pull up beside a rider and kick. About three hits in a row put someone on the gr
 
 ![A grudge match under the lights at Red Mesa](docs/images/grudge.jpg)
 
+Riders who come off get thrown, sideways or over the bars, and tumble along the ground. And nobody stays clean. Bikes, clothes and helmets pick up the dust or mud of the track, more if you follow someone's back wheel, so by the finish everyone is caked.
+
+| | |
+| --- | --- |
+| ![A rider going over the bars in mid-air at Red Mesa](docs/images/fall.jpg) | ![Three riders covered in mud near the end of the Pine storm stage](docs/images/dirty.jpg) |
+
 ## Tracks
 
 | Track | What it is |
@@ -27,19 +33,18 @@ Pull up beside a rider and kick. About three hits in a row put someone on the gr
 
 Any of them can be raced at night. Red Mesa has floodlights. On the trails you ride by headlight and follow the tail lights ahead.
 
-![Racing by headlight at Pine Ridge](docs/images/night.jpg)
-
 | | |
 | --- | --- |
+| ![Racing by headlight at Pine Ridge](docs/images/night.jpg) | ![Riders lined up at the start gate](docs/images/gate.jpg) |
 | ![Riders jumping at Red Mesa MX](docs/images/pack.jpg) | ![Racing through puddles at Pine Ridge](docs/images/pine.jpg) |
-| ![Riders lined up at the start gate](docs/images/gate.jpg) | ![Pine Ridge in a storm](docs/images/storm.jpg) |
+| ![A superman over the quarry at sunset](docs/images/freestyle.jpg) | ![Pine Ridge in a storm](docs/images/storm.jpg) |
 
 ## What there is to do
 
 - **16 events**: circuit races, enduros, qualifying and heats, elimination, a head to head, a hill climb, freestyle, a salvage hunt and the grudge match. There is also a new daily and weekly race.
 - **11 lessons**, from throttle and brakes to kicking.
 - **Custom races**: choose the track, direction, laps, rivals, weather and kind of race.
-- **A tour** of up to five rounds with points and a district title.
+- **A tour** of two to five rounds with points, a prize and a district title. The champion rides with a black and gold number plate.
 - **A garage** with three bikes, nine parts, setups, paint, race numbers and four sponsors.
 - **Tricks**: flips, whips, supermans, can-cans and more, scored for style.
 - **Your best run as a ghost**, full replays, and a photo mode.
@@ -47,8 +52,16 @@ Any of them can be raced at night. Red Mesa has floodlights. On the trails you r
 
 | | |
 | --- | --- |
-| ![A superman over the quarry at sunset](docs/images/freestyle.jpg) | ![Choosing the track, laps, rivals and weather for a custom race](docs/images/custom.jpg) |
 | ![The main menu](docs/images/menu.jpg) | ![Buying parts in the garage](docs/images/garage.jpg) |
+| ![Choosing how many rounds the tour has, with the champion's plate](docs/images/tour.jpg) | ![Choosing the track, laps, rivals and weather for a custom race](docs/images/custom.jpg) |
+
+## Films
+
+The game opens with a short film, and winning the tour leads to another. Neither is a video: the game draws them as they play, with your bike, number and colours. You can skip them, or watch them again from Settings.
+
+| | |
+| --- | --- |
+| ![The opening: riders crossing a creek in a storm](docs/images/opening.jpg) | ![The ending: the new champion, with a black and gold plate, riding beside two rivals](docs/images/ending.jpg) |
 
 ## Controls
 
