@@ -82,13 +82,17 @@ export const trackside = (who: number, a: Post): Cam => (f, o) => {
   o.fov = mix(a.fov, f.u);
   o.roll = mix(a.roll, f.u);
 };
-/** Stands where a rider will cross the sun at moment `at`. */
-export const against = (who: number, a: { at: number; dist: number; fov: N; follow?: number }): Cam => (f, o) => {
+/** Stands where a rider will cross the sun at moment `at`. `x` moves the point looked at across, in metres. */
+export const against = (who: number, a: { at: number; dist: number; fov: N; follow?: number; x?: N; y?: N }): Cam => (f, o) => {
   const then = f.peek(who, a.at);
   o.pos.copy(then).addScaledVector(f.sun, -a.dist);
   const p = f.poses[who];
   // hold on the sun and only drift with the rider
   o.look.copy(then).lerp(V.set(p[P.X], p[P.Y], p[P.Z]), a.follow ?? 0.5);
+  const x = mix(a.x, f.u), k = Math.hypot(f.sun.x, f.sun.z) || 1;
+  o.look.x -= (f.sun.z / k) * x;
+  o.look.z += (f.sun.x / k) * x;
+  o.look.y += mix(a.y, f.u);
   o.fov = mix(a.fov, f.u);
 };
 /** Fastened to the bike. Metres in the bike's own space: right, up, back. */

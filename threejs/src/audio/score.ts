@@ -6,8 +6,8 @@ type Part = (beat: number, s: number, t: number) => void;
 const ROOTS = [38, 38, 34, 36];
 
 /**
- * The opening's score, by the band that plays under the races. Each act starts when its picture does, so the hits
- * below are written on the same beats as the cuts in src/film/script.ts.
+ * The films' score, by the band that plays under the races. Each act starts when its picture does, so the hits
+ * below are written on the same beats as the cuts in src/film/script.ts and ending.ts.
  */
 export class Score extends Music {
   private part: Part | null = null;
@@ -21,7 +21,7 @@ export class Score extends Music {
     this.from = at;
     this.n = 0;
     this.steps = beats * 4;
-    const [d, g, l, p] = { dawn: [0.8, 0.16, 0.42, 1], storm: [0.95, 0.2, 0.18, 0.4], rivals: [0.95, 0.21, 0.2, 0.7], gate: [0.95, 0.21, 0.2, 0.7] }[id];
+    const [d, g, l, p] = { dawn: [0.8, 0.16, 0.42, 1], storm: [0.95, 0.2, 0.18, 0.4], rivals: [0.95, 0.21, 0.2, 0.7], gate: [0.95, 0.21, 0.2, 0.7], flag: [0.95, 0.21, 0.24, 0.8], home: [0.85, 0.17, 0.4, 1] }[id];
     for (const [bus, v] of [[this.drums, d], [this.guitar, g], [this.lead, l], [this.pad, p]] as const) {
       bus.gain.cancelScheduledValues(at);
       bus.gain.setValueAtTime(v, at);
@@ -107,6 +107,15 @@ export class Score extends Music {
     }
     if (lead) for (const [at, n] of LEAD) if (at === i) this.solo(t, root + 24 + n, S16 * 2.2);
   }
+  /** One sixteenth of the same riff opened out: big drums, long chords, room for a tune on top. */
+  private anthem(b: number, s: number, t: number, root: number) {
+    const i = (b % 4) * 4 + s;
+    if (i === 0 || i === 6 || i === 10) this.kick(t, i ? 0.8 : 1);
+    if (i === 4 || i === 12) this.snare(t, 0.8);
+    if (s % 2 === 0) this.hat(t, s ? 0.12 : 0.2, s ? 0.08 : 0.035);
+    if (s % 2 === 0) this.bass(t, root, S16 * 1.6, 0.3);
+    if (i === 0 || i === 6) this.chord(t, root + 12, S16 * (i ? 9 : 5.5), 0.85);
+  }
   private roll(i: number, of: number, t: number) {
     this.snare(t, 0.16 + 0.6 * (i / of) ** 2);
   }
@@ -191,6 +200,69 @@ export class Score extends Music {
       this.stab(t, 38, 2.6);
       this.boom(t, 0.9, 2.4);
       this.drone(t, 26, 3.4);
+    }
+  };
+  /** Flat out to the line, then the floor drops away and there is only the crowd and one long chord. */
+  private readonly flag: Part = (b, s, t) => {
+    const i = b * 4 + s;
+    if (b < 8) {
+      if (i === 0) this.crash(t, 0.3);
+      this.band(b, s, t, true);
+      if (b >= 6) this.roll(i - 24, 8, t);
+      return;
+    }
+    if (i === 32) {
+      this.stab(t, 34, 0.5);
+      this.boom(t, 1, 2);
+    }
+    if (b >= 8 && b < 12) return i > 34 ? this.anthem(b, s, t, 34) : undefined;
+    // slowed right down
+    if (i === 48) {
+      this.boom(t, 0.9, 2.4);
+      this.drone(t, 29, S16 * 40);
+    }
+    if (b >= 12 && b < 22) {
+      if (i % 16 === 0) this.kick(t, 0.8);
+      if (i % 16 === 8) this.snare(t, 0.5);
+      const tune: Record<number, number> = { 48: 65, 54: 69, 56: 72, 64: 70, 70: 69, 72: 65, 80: 67, 84: 69 };
+      if (tune[i]) this.twang(t, tune[i], 0.42, 1.6);
+      if (b >= 20) this.roll(i - 80, 8, t);
+      return;
+    }
+    if (b >= 22) this.anthem(b, s, t, b < 26 ? 34 : b < 30 ? 41 : 36);
+  };
+  /** The lonely tune from the start of it all, with the whole band behind it this time. */
+  private readonly home: Part = (b, s, t) => {
+    const i = b * 4 + s, tune: Record<number, number> = { 16: 62, 22: 65, 24: 69, 40: 67, 46: 65, 48: 62, 64: 62, 70: 65, 72: 69, 88: 72, 94: 69, 96: 67, 112: 65, 118: 69, 120: 74, 136: 72, 140: 69 };
+    if (i === 0) this.drone(t, 34, S16 * 64);
+    if (tune[i]) this.twang(t, tune[i], i < 64 ? 0.5 : 0.42, i < 64 ? 1.9 : 1.3);
+    if (b >= 8 && b < 16) {
+      if (i % 16 === 0) this.kick(t, 0.6);
+      if (b >= 14) this.roll(i - 56, 8, t);
+    }
+    if (i === 64) this.stab(t, 34, 0.5);
+    if (b >= 16 && b < 36) {
+      if (i > 66) this.anthem(b, s, t, [34, 41, 36, 38, 34][(b - 16) >> 2]);
+      if (b >= 34) this.roll(i - 136, 8, t);
+      return;
+    }
+    // off the lip, and nothing but air
+    if (i === 144) {
+      this.stab(t, 41, 0.4);
+      this.boom(t, 0.8);
+      this.drone(t, 29, S16 * 34);
+    }
+    if (i === 152) this.rise(t, S16 * 23, 0.35);
+    // the name
+    if (i === 176) this.boom(t, 1, 2);
+    if (b >= 44 && b < 52) {
+      if (i === 176 || i === 182 || i === 188) this.stab(t, i === 188 ? 36 : 34, i === 188 ? 0.5 : 0.35);
+      else if (i >= 192) this.anthem(b, s, t, 36);
+    }
+    if (i === 208) {
+      this.stab(t, 41, 2.6);
+      this.boom(t, 0.9, 2.4);
+      this.drone(t, 29, 3.4);
     }
   };
 }

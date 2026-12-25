@@ -24,30 +24,42 @@ export interface Shot {
   hand?: number;
   blur?: number;
   mood?: 'ride' | 'idle';
+  /** Who has a fist in the air, by their place in the cast, and from which beat. */
+  cheer?: [who: number, beat: number][];
   /** Brightness, from `a` to `b` between two beats. */
   fade?: { from: number; to: number; a: number; b: number };
   /** The beat the game's name comes up on. */
   title?: number;
 }
 export interface Act {
-  id: 'dawn' | 'storm' | 'rivals' | 'gate';
+  id: 'dawn' | 'storm' | 'rivals' | 'gate' | 'flag' | 'home';
   track: TrackId;
   look: Look;
   /** Beats of black before it, at least: longer if the place is not built yet. */
   hold: number;
+  /** What the microphone picks up besides bikes: air, and people. Air is the look's own unless it says. */
+  wind?: number;
+  crowd?: number;
+  /** How dirty everyone is to begin with, 0..1. */
+  dirt?: number;
   shots: Shot[];
+}
+export interface Film {
+  /** The riding, recorded by tools/film.ts. */
+  file: string;
+  acts: Act[];
 }
 
 /** No floodlights: they need a second set of shaders, and the first race in daylight should not wait for one. */
-const air = (t: TrackId, w: Parameters<typeof lookFor>[1], o: Partial<Look> = {}): Look => ({ ...lookFor(t, w), lamps: 0, ...o });
+export const air = (t: TrackId, w: Parameters<typeof lookFor>[1], o: Partial<Look> = {}): Look => ({ ...lookFor(t, w), lamps: 0, ...o });
 
 const DAWN = air('QUARRY', 'MIST', { elev: 10, azim: 118, sun: 0xffb877, sunI: 4.1, zenith: 0x4f77a6, horizon: 0xf3cda2, fog: 0xd9b691, fogD: 0.0031, envI: 0.74, exposure: 1.08, clouds: 0.5, cloudCol: 0xffdcb8, dust: 1.1, wet: 0, bloom: 0.9 });
 const STORM = air('PINE', 'STORM');
 const SUNSET = air('MESA', 'SUNSET');
 
-export const ACTS: Act[] = [
+const ACTS: Act[] = [
   {
-    id: 'dawn', track: 'QUARRY', look: DAWN, hold: 2, shots: [
+    id: 'dawn', track: 'QUARRY', look: DAWN, hold: 2, wind: 3.2, shots: [
       { beats: 16, take: 'haul', from: -5, cam: around(0, { turn: [2.2, 1.7], pitch: [0.3, 0.16], dist: [78, 44], fov: 30, y: 4 }), hand: 0.1, fade: { from: 0, to: 6, a: 0, b: 1 } },
       { beats: 6, take: 'rim', from: -2.6, cam: bolted(0, [0.75, 0.42, 1.35], [0.1, 0.36, -0.9], 46), ear: 1, blur: 0.35 },
       { beats: 6, take: 'rim', from: 1.1, cam: trackside(0, { s: 1062, d: 3.2, h: 0.3, fov: 40 }), hand: 0.7 },
@@ -57,7 +69,7 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    id: 'storm', track: 'PINE', look: STORM, hold: 2, shots: [
+    id: 'storm', track: 'PINE', look: STORM, hold: 2, dirt: 0.3, shots: [
       { beats: 6, take: 'timber', from: -2.6, cam: trackside(0, { s: 402, d: -4.2, h: 1.1, fov: 36 }), hand: 0.6 },
       { beats: 6, take: 'creek', from: -1.05, rate: [[0, 1], [2.5, 1], [3, 0.4], [6, 0.4]], cam: trackside(0, { s: 757, d: 1.4, h: 0.45, fov: [36, 42] }), hand: 0.4 },
       { beats: 4, take: 'creek', from: 1.6, cam: around(0, { turn: 0.1, pitch: 0.18, dist: 3.8, fov: 70, z: 3 }), ear: 1, blur: 0.4 },
@@ -76,7 +88,7 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    id: 'gate', track: 'MESA', look: SUNSET, hold: 2, shots: [
+    id: 'gate', track: 'MESA', look: SUNSET, hold: 2, crowd: 0.5, shots: [
       { beats: 6, take: 'gate', from: -4.9, mood: 'idle', cam: around(0, { turn: [2.75, 2.95], pitch: 0.05, dist: [2.2, 1.6], fov: 30, y: 0.62 }), ear: 0.6 },
       { beats: 4, take: 'gate', from: -3.4, mood: 'idle', cam: around(0, { turn: 2.2, pitch: 0.08, dist: 6, fov: 34, x: [-3, 3], y: 0.3 }), ear: 0.3 },
       { beats: 2, take: 'gate', from: -2, mood: 'idle', cam: bolted(0, [0.5, 0.5, 1.5], [0, 0.34, 0.6], 34), ear: 0.6 },
@@ -89,6 +101,8 @@ export const ACTS: Act[] = [
     ],
   },
 ];
+
+export const OPENING: Film = { file: './film/opening.bin', acts: ACTS };
 
 export const beatsOf = (a: Act) => a.shots.reduce((n, s) => n + s.beats, 0);
 /** Seconds of the take used up `b` beats into a shot. */

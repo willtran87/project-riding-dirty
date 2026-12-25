@@ -57,7 +57,11 @@ kbd { font: inherit; font-weight: 800; display: inline-block; min-width: 1.7em; 
 .menu button { font-size: 1.55em; font-weight: 750; line-height: 1.36; padding: 0.02em 0.5em 0.02em 0; border-left: 0 solid var(--flag); transition: padding 0.12s, border 0.12s; }
 .menu button:hover, .menu button:focus-visible { outline: none; border-left-width: 0.28em; padding-left: 0.42em; }
 .tag { position: absolute; left: var(--pad); bottom: calc(var(--pad) * 0.9); display: flex; align-items: center; gap: 0.8em; }
-.tag .no { background: var(--plate); color: var(--ink); clip-path: var(--num-plate); min-width: 2.5em; padding: 0.22em 0.5em 0.4em; text-align: center; font: 900 1.5em/1 'Archivo Variable'; font-stretch: 80%; }
+.tag .no, .held .no { background: var(--plate); color: var(--ink); clip-path: var(--num-plate); min-width: 2.5em; padding: 0.22em 0.5em 0.4em; text-align: center; font: 900 1.5em/1 'Archivo Variable'; font-stretch: 80%; }
+/* black and gold, like the one on the bike */
+:is(.tag, .held) .champ { position: relative; z-index: 0; background: var(--flag); color: var(--flag); }
+.champ::before { content: ''; position: absolute; inset: 0.09em; z-index: -1; background: #15191f; clip-path: var(--num-plate); }
+.held { display: flex; align-items: center; gap: 0.8em; }
 .tag b, .tag span { display: block; line-height: 1.25; }
 .tag span { color: #c6cfd4; }
 .tag em { color: var(--flag); font-style: normal; max-width: 22ch; }
@@ -398,6 +402,11 @@ kbd.h-tag { font-size: 1.25em; }
   .h-map { bottom: auto; top: 7.6em; width: 96px; height: 96px; }
   .h-br { bottom: auto; top: 6.4em; width: 9.5em; }
   .aim .h-br { top: 7.8em; }
+  /* the gap to a best run shares a line with the lap: there is no room for one of its own above the speed */
+  .h-tr { display: grid; grid-template-columns: 1fr auto; column-gap: 0.6em; align-items: baseline; }
+  .h-clock, .h-goal { grid-column: 1 / -1; }
+  .h-delta { grid-column: 2; font-size: 1.25em; min-height: 0; }
+  .h-lap:not([hidden]) ~ .h-delta { grid-row: 2; }
   .h-speed b { font-size: 3em; }
   .h-hint { bottom: auto; top: 26vh; }
   /* clear of the two-line sign shown at the gate, and of the pause buttons */
