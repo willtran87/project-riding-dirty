@@ -93,7 +93,7 @@ Handy while tuning (`npm run dev` must be running for the first five):
 
 ## The films
 
-A new rider sees the opening once, after pressing a key (browsers keep the sound off until then). The ending plays the first time they win the tour, whatever its length, on the way back from the results. Any confirm or back button, or *Skip*, ends a film. Settings, Riding plays them again: the ending is listed there once there is a title to show for it. Neither plays by itself for riders who have turned movement off, and `?menu` in the address goes straight to the menu, which is what the tools here use.
+A new rider sees the opening once, after pressing a key (browsers keep the sound off until then). The ending plays the first time they win the tour, whatever its length, on the way back from the results, or on their next visit if they closed the page first. Any confirm or back button, or *Skip*, ends a film. Settings, Riding plays them again: the ending is listed there once there is a title to show for it. Neither plays by itself for riders who have turned movement off, and `?menu` in the address goes straight to the menu, which is what the tools here use.
 
 Neither is video. `npm run film` rides real races headless and keeps the good moments (`tools/film.ts`, 340 KB in `public/film/opening.bin` and 250 KB in `ending.bin`), and the game draws them live with the player's own bike, number and colours.
 
