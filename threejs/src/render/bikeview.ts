@@ -8,6 +8,7 @@ import { gearDetail, gearTexture } from './gear';
 import { MUD } from './grime';
 import { liveryTexture, paletteFor, PRINTED, type Livery } from './livery';
 import { Ragdoll } from './ragdoll';
+import { shadowKind } from './shadowmats';
 import { aim, ARM, LEG, REST, type BoneName, type Limb } from './skeleton';
 import { RIDER_LAYER } from './sunshadow';
 
@@ -201,7 +202,7 @@ export class BikeView {
   }
 
   private skinned(geo: THREE.BufferGeometry, mat: THREE.Material, bones: THREE.Bone[], inv: THREE.Matrix4[]) {
-    const m = new THREE.SkinnedMesh(geo, mat);
+    const m = shadowKind(new THREE.SkinnedMesh(geo, mat));
     m.castShadow = m.receiveShadow = !this.opts.ghost;
     m.layers.set(RIDER_LAYER);
     m.bind(new THREE.Skeleton(bones, inv), new THREE.Matrix4());

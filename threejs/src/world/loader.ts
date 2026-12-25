@@ -1,3 +1,4 @@
+import { breathe } from '../core/slices';
 import { TRACKS, type TrackId } from '../data/tracks';
 import { Course } from './course';
 import { buildGround, type GroundMesh, type Sun } from './groundmesh';
@@ -37,12 +38,6 @@ interface Job {
   ok: (r: Reply[]) => void;
   fail: (e: Error) => void;
 }
-
-const breathe = () => new Promise<void>((r) => {
-  const c = new MessageChannel();
-  c.port1.onmessage = () => (c.port1.close(), r());
-  c.port2.postMessage(0);
-});
 
 /** Builds worlds on spare processor cores, so the page can load models and shaders in the meantime. */
 export class WorldLoader {

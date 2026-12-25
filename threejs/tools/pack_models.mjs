@@ -1,16 +1,20 @@
 // Shrink the models Blender exported (blender/out/*.glb) into the files the game downloads (public/models/*.bin):
 //   node tools/pack_models.mjs [name ...]
 // Positions and texture coordinates become 16-bit steps across each part, shading one byte, normals one or two bytes.
+// Triangles are put in an order that is quick to draw where that saves work (src/render/reorder.ts), the shapes stay as they were.
 // Every column is then stored as differences, split into byte planes, and the whole file is gzipped.
 // src/render/unpack.ts undoes all of it.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { reorder, vertexCost } from '../src/render/reorder.ts';
 
-const FROM = 'blender/out', TO = 'public/models';
+const FROM = process.env.MODELS ?? 'blender/out', TO = 'public/models';
 const SIZE = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 }, WIDE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
 const READ = { 5120: 'getInt8', 5121: 'getUint8', 5122: 'getInt16', 5123: 'getUint16', 5125: 'getUint32', 5126: 'getFloat32' };
 // a glossy bike shows steps in a coarse normal, scenery does not
 const FINE = /^(bike|rider)/;
+/** Models no course uses yet. */
+const UNUSED = ['bridge'];
 
 function parse(file) {
   const b = readFileSync(file), n = b.readUInt32LE(12);
@@ -64,6 +68,11 @@ function pack(name) {
     }
     return { vals: Int32Array.from(c.out, (x, j) => Math.round((x - lo[j % c.w]) / k[j % c.w])), q: [...lo, ...k] };
   };
+  for (const [i, o] of json.nodes.entries()) {
+    if (!UNUSED.includes(o.name)) continue;
+    for (const s of json.scenes) s.nodes = s.nodes.filter((k) => k !== i);
+    json.meshes[o.mesh].primitives = [];
+  }
   const done = new Map();
   for (const m of json.meshes ?? [])
     for (const p of m.primitives) {
@@ -87,8 +96,10 @@ function pack(name) {
       p.extras = { q };
       if (p.indices !== undefined) {
         const c = column(g, p.indices), big = c.out.reduce((x, y) => Math.max(x, y), 0) > 65535;
-        const i = p.indices;
-        if (!done.has(i)) done.set(i, put(Int32Array.from(c.out), 1, big ? 4 : 2, { componentType: big ? 5125 : 5123, type: 'SCALAR' }));
+        const i = p.indices, n = accessors[A.POSITION].count, better = reorder(c.out, n);
+        // a new order makes the file a little bigger, so it has to be worth it
+        const order = vertexCost(better, n) < vertexCost(c.out, n) * 0.88 ? better : c.out;
+        if (!done.has(i)) done.set(i, put(Int32Array.from(order), 1, big ? 4 : 2, { componentType: big ? 5125 : 5123, type: 'SCALAR' }));
         p.indices = done.get(i);
       }
     }
@@ -103,7 +114,7 @@ function pack(name) {
   const h = Buffer.alloc(20), t = Buffer.alloc(8);
   h.writeUInt32LE(0x46546c67, 0); h.writeUInt32LE(2, 4); h.writeUInt32LE(28 + head.length + at, 8); h.writeUInt32LE(head.length, 12); h.writeUInt32LE(0x4e4f534a, 16);
   t.writeUInt32LE(at, 0); t.writeUInt32LE(0x004e4942, 4);
-  const out = gzipSync(Buffer.concat([h, head, t, ...chunks]), { level: 9 });
+  const out = gzipSync(Buffer.concat([h, head, t, ...chunks]), { level: 9, memLevel: 7 });
   writeFileSync(`${TO}/${name}.bin`, out);
   return out.length;
 }

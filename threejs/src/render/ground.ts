@@ -4,6 +4,7 @@ import type { GroundMesh, GroundPart } from '../world/groundmesh';
 import { CN, FN, TILE, type Terrain } from '../world/terrain';
 import { GLOBALS } from './chunks';
 import type { GroundTex } from './groundtex';
+import { Still } from './still';
 
 interface Pal {
   dirt: [number, number, number];
@@ -23,8 +24,10 @@ const PAL: Record<TrackId, Pal> = {
   MESA: { dirt: [0x66331d, 0x98522f, 0xc27e52], line: 0x552b18, off: [0xb0714b, 0xd29c74], grass: [0x7f7a3f, 0xa9984f], rock: [0x743a24, 0xa45a38, 0xc4825a], sand: 0xdca169, cover: 0.12, cut: 0 },
 };
 
-/** Index buffers for every LOD of an N x N grid with a skirt ring. */
-function lodIndices(N: number, steps: number[]) {
+/** Quads drawn side by side before going down a row. A whole row is too long for the card to remember the one above it. */
+const STRIP = 14;
+/** Index buffers for every LOD of an N x N grid with a skirt ring, or of several such grids one after another. */
+export function lodIndices(N: number, steps: number[], grids = 1) {
   const ring = (k: number) => {
     // perimeter vertex order: top, right, bottom, left
     const e = N - 1;
@@ -35,19 +38,58 @@ function lodIndices(N: number, steps: number[]) {
   };
   return steps.map((st) => {
     const out: number[] = [];
-    for (let b = 0; b < N - 1; b += st)
-      for (let a = 0; a < N - 1; a += st) {
-        const i = b * N + a, j = i + st, k = i + st * N, l = k + st;
-        if (((a / st + b / st) & 1) === 0) out.push(i, k, j, j, k, l);
-        else out.push(i, k, l, i, l, j);
-      }
+    for (let from = 0; from < N - 1; from += st * STRIP)
+      for (let b = 0; b < N - 1; b += st)
+        for (let a = from; a < Math.min(from + st * STRIP, N - 1); a += st) {
+          const i = b * N + a, j = i + st, k = i + st * N, l = k + st;
+          if (((a / st + b / st) & 1) === 0) out.push(i, k, j, j, k, l);
+          else out.push(i, k, l, i, l, j);
+        }
     const P = 4 * (N - 1), base = N * N;
     for (let k = 0; k < P; k += st) {
       const n = (k + st) % P, A = ring(k), B = ring(n);
       out.push(A, B, base + k, B, base + n, base + k);
     }
-    return new THREE.BufferAttribute(new Uint16Array(out), 1);
+    const all = new Uint16Array(out.length * grids);
+    for (let g = 0, o = 0; g < grids; g++) for (const i of out) all[o++] = i + g * (N * N + P);
+    return new THREE.BufferAttribute(all, 1);
   });
+}
+
+type Tile = GroundMesh['tiles'][number];
+/** Tiles along the side of a block. Away from the course they are light enough to be drawn together. */
+const BLOCK = 2;
+
+/** Sort tiles into square blocks. */
+export function blocksOf(tiles: Tile[]): Tile[][] {
+  const out = new Map<string, Tile[]>(), size = TILE * BLOCK;
+  for (const t of tiles) {
+    const k = `${Math.floor(t.x / size)},${Math.floor(t.z / size)}`;
+    (out.get(k) ?? out.set(k, []).get(k)!).push(t);
+  }
+  return [...out.values()];
+}
+
+/** The tiles of a block as one, in the space of the first of them. They are whole metres apart, so no height or edge moves. */
+export function joinTiles(list: Tile[]): GroundPart {
+  const [a] = list, n = a.pos.length / 3, all = n * list.length;
+  const out: GroundPart = { pos: new Float32Array(all * 3), nor: new Int8Array(all * 4), aT: new Float32Array(all * 4), aK: new Uint8Array(all * 4), min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+  list.forEach((t, i) => {
+    const d = [t.x - a.x, 0, t.z - a.z];
+    out.pos.set(t.pos, i * n * 3);
+    for (let k = i * n * 3; k < (i + 1) * n * 3; k += 3) {
+      out.pos[k] += d[0];
+      out.pos[k + 2] += d[2];
+    }
+    out.nor.set(t.nor, i * n * 4);
+    out.aT.set(t.aT, i * n * 4);
+    out.aK.set(t.aK, i * n * 4);
+    for (let k = 0; k < 3; k++) {
+      out.min[k] = Math.min(out.min[k], t.min[k] + d[k]);
+      out.max[k] = Math.max(out.max[k], t.max[k] + d[k]);
+    }
+  });
+  return out;
 }
 
 /** Most floodlights any course has. */
@@ -80,20 +122,26 @@ export function groundMaterial(uniforms: Record<string, THREE.IUniform>) {
   return m;
 }
 
-interface TileMesh {
+/** One tile, or a block of them. */
+interface Piece {
   mesh: THREE.Mesh;
   fine: boolean;
-  cx: number;
-  cz: number;
+  /** Middles of its tiles. */
+  at: [number, number][];
   lod: number;
+  /** Whether the graphics card has it. */
+  sent: boolean;
 }
 
 export class Ground {
-  readonly group = new THREE.Group();
+  readonly group = new Still();
   readonly material: THREE.MeshStandardMaterial;
-  private readonly tiles: TileMesh[] = [];
+  private readonly tiles: Piece[] = [];
+  /** Pieces that have yet to be sent to the graphics card, and the one going now. */
+  private waiting: Piece[] = [];
+  private going: Piece | null = null;
   private readonly fineIdx = lodIndices(FN, [1, 2, 4, 8]);
-  private readonly coarseIdx = lodIndices(CN, [1, 2, 4]);
+  private readonly coarseIdx = lodIndices(CN, [1, 2, 4], BLOCK * BLOCK);
   readonly uniforms: Record<string, THREE.IUniform>;
   lodScale = 1;
 
@@ -121,15 +169,26 @@ export class Ground {
 
   /** Put up the finished tiles. */
   fill(g: GroundMesh) {
-    for (const t of g.tiles) {
-      const m = this.mesh(t, (t.fine ? this.fineIdx : this.coarseIdx)[2]);
-      m.position.set(t.x, 0, t.z);
+    const put = (list: Tile[], part: GroundPart, fine: boolean) => {
+      const m = this.mesh(part, (fine ? this.fineIdx : this.coarseIdx)[2]), p: Piece = { mesh: m, fine, at: list.map((t) => [t.x + TILE / 2, t.z + TILE / 2]), lod: 2, sent: false };
+      m.position.set(list[0].x, 0, list[0].z);
       m.receiveShadow = true;
-      m.matrixAutoUpdate = false;
-      m.updateMatrix();
-      this.tiles.push({ mesh: m, fine: t.fine, cx: t.x + TILE / 2, cz: t.z + TILE / 2, lod: 2 });
-    }
-    if (g.far) this.mesh(g.far, new THREE.BufferAttribute(g.far.idx, 1));
+      m.onBeforeRender = () => void (p.sent = true);
+      this.tiles.push(p);
+      this.waiting.push(p);
+      this.show(p, 2);
+    };
+    for (const t of g.tiles) if (t.fine) put([t], t, true);
+    for (const b of blocksOf(g.tiles.filter((t) => !t.fine))) put(b, joinTiles(b), false);
+    const far = g.far && [this.mesh(g.far, new THREE.BufferAttribute(g.far.idx, 1))];
+    this.group.add(...this.tiles.map((p) => p.mesh), ...(far ?? []));
+  }
+  private show(p: Piece, lod: number) {
+    const g = p.mesh.geometry, idx = (p.fine ? this.fineIdx : this.coarseIdx)[lod];
+    p.lod = lod;
+    g.setIndex(idx);
+    // the index buffer has room for a full block, which one at the edge of the map may not be
+    if (!p.fine) g.setDrawRange(0, (idx.count / (BLOCK * BLOCK)) * p.at.length);
   }
   private mesh(t: GroundPart, index: THREE.BufferAttribute) {
     const g = new THREE.BufferGeometry();
@@ -140,21 +199,35 @@ export class Ground {
     g.setIndex(index);
     g.boundingBox = new THREE.Box3(new THREE.Vector3(...t.min), new THREE.Vector3(...t.max));
     g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
-    const m = new THREE.Mesh(g, this.material);
-    this.group.add(m);
-    return m;
+    return new THREE.Mesh(g, this.material);
   }
 
   update(cam: THREE.Vector3) {
     const k = this.lodScale;
-    for (const t of this.tiles) {
-      const d = Math.max(0, Math.hypot(cam.x - t.cx, cam.z - t.cz) - TILE * 0.7);
-      const want = t.fine ? (d < 34 * k ? 0 : d < 105 * k ? 1 : d < 260 * k ? 2 : 3) : d < 60 * k ? 0 : d < 260 * k ? 1 : 2;
-      if (want !== t.lod) {
-        t.lod = want;
-        t.mesh.geometry.setIndex((t.fine ? this.fineIdx : this.coarseIdx)[want]);
-      }
+    for (const p of this.tiles) {
+      // a block is drawn as finely as the closest of its tiles
+      const d = Math.max(0, this.reach(p, cam) - TILE * 0.7);
+      const want = p.fine ? (d < 34 * k ? 0 : d < 105 * k ? 1 : d < 260 * k ? 2 : 3) : d < 60 * k ? 0 : d < 260 * k ? 1 : 2;
+      if (want !== p.lod) this.show(p, want);
     }
+    if (this.waiting.length) this.send(cam);
+  }
+  private reach(p: Piece, cam: THREE.Vector3) {
+    let d = Infinity;
+    for (const [x, z] of p.at) d = Math.min(d, Math.hypot(cam.x - x, cam.z - z));
+    return d;
+  }
+  /** A piece is only sent to the graphics card when it is first drawn, and a fine one is half a megabyte. Draw one more each frame, nearest first, so that none is new when it comes into view. */
+  private send(cam: THREE.Vector3) {
+    if (this.going) this.going.mesh.frustumCulled = true;
+    this.waiting = this.waiting.filter((p) => !p.sent);
+    this.going = null;
+    let best = Infinity;
+    for (const p of this.waiting) {
+      const d = this.reach(p, cam);
+      if (d < best) [best, this.going] = [d, p];
+    }
+    if (this.going) this.going.mesh.frustumCulled = false;
   }
 
   dispose() {
