@@ -186,7 +186,7 @@ export function gearTexture(l: Livery, size: number) {
   });
 }
 
-let detail: THREE.CanvasTexture | null = null;
+let detail: THREE.Texture | null = null;
 /** How far the cloth stands proud: seams and stitches, ribbed stretch panels, puffed knee cups. The same for everyone. */
 export function gearDetail() {
   if (detail) return detail;

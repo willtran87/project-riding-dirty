@@ -122,6 +122,9 @@ export function groundMaterial(uniforms: Record<string, THREE.IUniform>) {
   return m;
 }
 
+/** The ground is the dearest thing to colour in and something stands in front of much of it. Drawn after everything solid, that part is skipped. */
+const LAST = 1;
+
 /** One tile, or a block of them. */
 interface Piece {
   mesh: THREE.Mesh;
@@ -199,7 +202,9 @@ export class Ground {
     g.setIndex(index);
     g.boundingBox = new THREE.Box3(new THREE.Vector3(...t.min), new THREE.Vector3(...t.max));
     g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
-    return new THREE.Mesh(g, this.material);
+    const m = new THREE.Mesh(g, this.material);
+    m.renderOrder = LAST;
+    return m;
   }
 
   update(cam: THREE.Vector3) {

@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import { clamp, damp, lerp, sat, smooth } from '../core/math';
 import { COM_H, SAG } from '../sim/bike';
 import { POSE as P, TRICKS, type Pose } from '../sim/pose';
-import { BIKE_PARTS, pickLod, SLOTS, type Assets, type Slot } from './assets';
+import { pickLod, type Assets } from './assets';
 import { GLOBALS } from './chunks';
 import { gearDetail, gearTexture } from './gear';
 import { MUD } from './grime';
 import { liveryTexture, paletteFor, PRINTED, type Livery } from './livery';
+import { BIKE_PARTS, SLOTS, type Slot } from './models';
 import { Ragdoll } from './ragdoll';
 import { shadowKind } from './shadowmats';
 import { aim, ARM, LEG, REST, type BoneName, type Limb } from './skeleton';
@@ -169,12 +170,12 @@ export class BikeView {
       const o = new THREE.Bone();
       o.name = b.name;
       this.bones[b.name as BoneName] = o;
-      this.restPos[b.name as BoneName] = V().setFromMatrixPosition(b.world);
+      this.restPos[b.name as BoneName] = b.at.clone();
       this.chassis.add(o);
       return o;
     });
     // bones live flat in chassis space, so the bind pose is a pure translation
-    const inv = R.bones.map((b) => new THREE.Matrix4().makeTranslation(V().setFromMatrixPosition(b.world).negate()));
+    const inv = R.bones.map((b) => new THREE.Matrix4().makeTranslation(b.at.clone().negate()));
     this.rider = this.skinned(R.geo, this.gear.m, bones, inv);
     this.rider.boundingSphere = new THREE.Sphere(V(0, 1.3, 0), REACH);
     if (opts.ghost) this.root.traverse((o) => (o.renderOrder = 5));
@@ -183,6 +184,10 @@ export class BikeView {
   /** Clothes hold lettering that is seen from close by, so they get more pixels than the bike. */
   private gearSize() {
     return (this.opts.texSize ?? 1024) * (this.opts.ghost ? 1 : 2);
+  }
+  /** What is printed on the bike and on the rider. */
+  get pictures() {
+    return [this.mat.map, this.gear.map];
   }
   setLivery(l: Livery) {
     this.mat.map.dispose();

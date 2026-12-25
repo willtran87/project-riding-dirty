@@ -1,4 +1,4 @@
-// Opens the built game from dist/ the way a player would: starts the opening, skips it, starts a race, pauses, quits. Run `npm run build` first.
+// Opens the built game from dist/ the way a player would: starts the opening, skips it, tries two graphics settings, starts a race, pauses, quits. Run `npm run build` first.
 import { chromium } from 'playwright';
 import { preview } from 'vite';
 const server = await preview({ preview: { port: 0, open: false }, logLevel: 'error' });
@@ -9,6 +9,8 @@ page.on('pageerror', (e) => bad.push(e.message));
 page.on('console', (m) => m.type() === 'error' && bad.push(m.text().slice(0, 200)));
 page.on('response', (r) => r.status() >= 400 && bad.push(`${r.status()} ${r.url()}`));
 page.on('request', (r) => !/^(http:\/\/localhost|data:|blob:)/.test(r.url()) && bad.push(`outside request ${r.url()}`));
+const had = [], fetched = (name) => had.some((u) => u.includes(`/assets/${name}-`));
+page.on('requestfinished', (r) => had.push(r.url()));
 const button = (name) => page.getByRole('button', { name }).first();
 const step = async (what, f) => { const t = Date.now(); await f(); console.log(`${what} (${((Date.now() - t) / 1000).toFixed(1)} s)`); };
 try {
@@ -20,6 +22,17 @@ try {
     await page.waitForFunction(() => document.querySelector('.film.on .f-black:not(.in)'), null, { timeout: 20000 });
   });
   await step('menu is up', async () => { await button('Skip').click({ timeout: 20000 }); await button(/^Ride/).waitFor({ timeout: 60000 }); });
+  await step('effects are only fetched for settings that use them', async () => {
+    if (fetched('N8AO') === fetched('smaa')) throw new Error(`the first picture should need either corner shading or smoothed edges: ${had.filter((u) => u.endsWith('.js')).join(' ')}`);
+    for (const [detail, file] of [['Low', 'smaa'], ['High', 'N8AO']]) {
+      await button('Settings').click({ timeout: 20000 });
+      await button('Picture').click({ timeout: 20000 });
+      await page.getByRole('group', { name: 'Detail' }).getByRole('button', { name: detail, exact: true }).click({ timeout: 20000 });
+      // the paddock is set up again, then the menu comes back
+      await button(/^Ride/).waitFor({ timeout: 60000 });
+      if (!fetched(file)) throw new Error(`${detail} did not fetch ${file}`);
+    }
+  });
   await step('race runs', async () => {
     await button(/^Ride/).click({ timeout: 20000 });
     await page.keyboard.down('KeyW');
