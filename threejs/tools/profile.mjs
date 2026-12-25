@@ -41,7 +41,7 @@ const measure = async ([name, { q, ev, weather }]) => {
     window.hold = true; app.state = 'FROZEN'; app.session.race.opt.autopilot = true; rand(1);
     frame = () => app.session.frame(1 / 60);
   } else if (name === 'film') {
-    film = app.opening(); await until(() => app.state === 'FILM' && app.film?.act);
+    film = app.watch('opening'); await until(() => app.state === 'FILM' && app.film?.act);
     window.hold = true; app.state = 'FROZEN'; rand(1); frame = () => app.film.frame(1 / 60);
   } else {
     window.hold = true; app.paddock.garage = name === 'garage'; frame = () => app.paddock.frame(1 / 60, true);
