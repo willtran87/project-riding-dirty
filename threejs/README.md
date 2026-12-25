@@ -60,6 +60,11 @@ How to ride:
 
 The rules are in `src/sim/race.ts` (`brawl`, `prey`) and the rewards in `src/game/career.ts` (`KNOCK_PAY`, `remember`).
 
+Two things follow from how someone rides, and never change the result of a race:
+
+- **Falls** (`src/render/ragdoll.ts`). A rider who comes off is thrown from the pose and speed they had, and lands on the real ground.
+- **Dirt** (`src/render/grime.ts`). Dry dirt takes the colour of the track. Mud is darker and goes on top. The back wheel, someone else's roost and falling over add to it, rain turns dust to mud, and creeks wash a little off. `FILTHY` is as bad as it gets, so numbers can still be read.
+
 ## Custom races
 
 Custom race on the menu sets the track, kind, direction, laps, rivals and weather. The last one you set up is remembered. They pay a little cash but no rep or medals, so they can't be used to skip the career. `customEvent` in `src/data/events.ts` turns the choices into an ordinary event, so everything else treats them like any other race.
@@ -85,7 +90,7 @@ Handy while tuning (`npm run dev` must be running for the first five):
 - `node tools/play.mjs ride:MESA_MAIN wait:8 shot:look` plays an event on autopilot and saves a picture to `.shots/`.
 - `node tools/look.mjs MESA_HEAT test van fan_a grandstand` photographs models where they stand in the game.
 - `node tools/profile.mjs pine storm-medium` counts what each scene costs to draw: draws, triangles, shadows, shaders, uploads. Add `--json file` to compare two versions.
-- `node tools/pictures.mjs` retakes the pictures in the main README. Add names to take only some, such as `kick pine`.
+- `node tools/pictures.mjs` retakes the pictures in the main README, from the same moments of the same races and films. Add names to take only some, such as `kick pine opening`. If a change to the riding moves a moment, give that picture another `seed` or `until` at the top of the file.
 - `node tools/gpucost.mjs PINE_RIDGE HIGH 1920x1080` shows what each part of a frame costs.
 - `tools/raceall.ts` runs every event headless. `tools/keysim.ts` rides like a person on a keyboard, for checking difficulty. Bundle either with `npx esbuild tools/keysim.ts --bundle --platform=node --format=esm --outfile=.shots/keysim.mjs`, then run it with `node`.
 - `node tools/loadtime.mjs` times a first visit, a second visit and a race on each track. Add `--profile` to see what the page was busy with.
