@@ -47,8 +47,8 @@ export class App {
   private gpu = '';
 
   constructor(canvas: HTMLCanvasElement, private readonly root: HTMLElement, public profile: Profile, private readonly loader: WorldLoader) {
-    const first = nextEvent(this.profile).track;
-    if (this.openingDue) void FILM.opening().then(({ acts: [a] }) => this.loader.ground(a.track, sunOf(a.look)));
+    const first = nextEvent(this.profile).track, film = this.owed;
+    if (film) void FILM[film]().then(({ acts: [a] }) => this.loader.ground(a.track, sunOf(a.look)));
     else void this.loader.ground(first, sunOf(menuLook(first)));
     this.stage = new Stage(canvas, (gpu) => {
       this.gpu = gpu;
@@ -119,7 +119,8 @@ export class App {
     this.ui.loading('Riding Dirty', 'Fuelling up');
     this.frameLoop();
     await this.stage.init((f) => this.ui.progress(f * 0.4));
-    if (this.openingDue) await this.watch('opening', true);
+    const film = this.owed;
+    if (film) await this.watch(film, true);
     else await this.toMenu(true, 0.4);
   }
 
@@ -129,9 +130,10 @@ export class App {
     const p = this.profile;
     return !p.hintsSeen.includes(id) && p.settings.motion;
   }
-  /** `?menu` goes straight to the menu, for the tools. */
-  private get openingDue() {
-    return this.due('opening') && !new URLSearchParams(location.search).has('menu');
+  /** The film to start with: the opening, or the ending when the page was closed before it could play. `?menu` goes straight to the menu, for the tools. */
+  private get owed(): FilmId | null {
+    if (new URLSearchParams(location.search).has('menu')) return null;
+    return this.due('opening') ? 'opening' : this.profile.toursWon > 0 && this.due('ending') ? 'ending' : null;
   }
   /** A film, then the menu. `boot` waits for a key first: browsers keep the sound off until there is one. */
   async watch(id: FilmId, boot = false) {
