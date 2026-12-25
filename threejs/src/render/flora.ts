@@ -6,6 +6,8 @@ import { FINE, FN } from '../world/terrain';
 import type { Assets } from './assets';
 import { GLOBALS } from './chunks';
 import type { GroundTex } from './groundtex';
+import { shadowKind } from './shadowmats';
+import { Still } from './still';
 import { ROCK_LAYER, SURFACE_GLSL } from './surface';
 
 const GRASS_CELL = 12;
@@ -204,7 +206,7 @@ export function instMatrix(i: Inst, out: THREE.Matrix4) {
 }
 
 /** A growable instanced draw that is refilled as the camera moves. */
-class Batch {
+export class Batch {
   readonly meshes: THREE.InstancedMesh[];
   count = 0;
   /** Instances near enough to throw a visible shadow; they come first in the buffer. */
@@ -222,13 +224,23 @@ class Batch {
       m.receiveShadow = true;
       m.onBeforeShadow = () => void (m.count = this.casters);
       m.onAfterShadow = () => void (m.count = this.count);
+      // leaves are cut out of a picture, which three's own shadow material looks after
+      if (!m.material.alphaTest && !m.material.alphaToCoverage) shadowKind(m);
       group.add(m);
       return m;
     });
   }
   add(src: Float32Array, o: number) {
     if (this.count >= this.cap) return;
-    this.mat.set(src.subarray(o, o + 16), this.count++ * 16);
+    const m = this.mat;
+    for (let i = this.count++ * 16, end = o + 16; o < end; ) m[i++] = src[o++];
+  }
+  /** The first `n` of a list, in one go. */
+  addAll(src: Float32Array, n = src.length / 16) {
+    n = Math.min(n, this.cap - this.count);
+    if (n <= 0) return;
+    this.mat.set(n * 16 === src.length ? src : src.subarray(0, n * 16), this.count * 16);
+    this.count += n;
   }
   flush() {
     const a = this.meshes[0].instanceMatrix;
@@ -249,7 +261,7 @@ interface Cell {
 }
 
 export class Flora {
-  readonly group = new THREE.Group();
+  readonly group = new Still();
   private readonly cells: Cell[] = [];
   private readonly shadowFar: number;
   private readonly near = new Map<string, Batch>();
@@ -352,7 +364,7 @@ export class Flora {
     const yaw = Math.atan2(-cam.matrixWorld.elements[8], -cam.matrixWorld.elements[10]);
     let dy = Math.abs(yaw - this.lastYaw);
     if (dy > Math.PI) dy = Math.PI * 2 - dy;
-    if (!force && p.distanceToSquared(this.last) < 9 && dy < 0.1) return;
+    if (!force && p.distanceToSquared(this.last) < 9 && dy < 0.1) return this.grow();
     this.last.copy(p);
     this.lastYaw = yaw;
     const fx = Math.sin(yaw), fz = Math.cos(yaw);
@@ -370,10 +382,15 @@ export class Flora {
           const nb = this.near.get(k)!, fb = this.far.get(k);
           if (!fb) {
             if (d > (k === 'fern' ? 75 : k === 'sage' ? 190 : 330)) continue;
-            for (let o = 0; o < a.length; o += 16) nb.add(a, o);
+            nb.addAll(a);
             continue;
           }
           const lim = k.startsWith('rock') ? N * 0.8 : N;
+          // nothing in a cell is further from its middle than a corner is
+          if (d - Scenery.CELL * 0.71 >= lim) {
+            fb.addAll(a);
+            continue;
+          }
           for (let o = 0; o < a.length; o += 16) {
             const ex = a[o + 12] - p.x, ez = a[o + 14] - p.z;
             if (ex * ex + ez * ez < lim * lim && nb.count < nb.cap) nb.add(a, o);
@@ -395,12 +412,22 @@ export class Flora {
         const cell = this.grassCell(ci + i, cj + j);
         // thin out with distance so the edge of the ring never shows
         const keep = clamp(1.35 - (d / gr) * 1.25, 0.08, 1);
-        for (const [k, a] of cell) {
-          const b = this.grass.get(k)!, m = Math.floor((a.length / 16) * keep);
-          for (let o = 0; o < m; o++) b.add(a, o * 16);
-        }
+        for (const [k, a] of cell) this.grass.get(k)!.addAll(a, Math.floor((a.length / 16) * keep));
       }
     for (const b of this.grass.values()) b.flush();
+    this.lookAhead(ci, cj, n + 1);
+  }
+
+  /** Cells just outside the ring of grass, for `grow` to get ready before the ring reaches them. */
+  private readonly ahead: [number, number][] = [];
+  private lookAhead(ci: number, cj: number, n: number) {
+    this.ahead.length = 0;
+    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) if (!this.grassCells.has(`${ci + i},${cj + j}`)) this.ahead.push([ci + i, cj + j]);
+  }
+  /** One cell a frame is more than the fastest rider uses up. */
+  private grow() {
+    const c = this.ahead.pop();
+    if (c) this.grassCell(...c);
   }
 
   dispose() {

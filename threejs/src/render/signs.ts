@@ -217,14 +217,15 @@ function welcome(c: CanvasRenderingContext2D, name: string) {
   text(c, 'Riders ahead. Keep off the course.', 512, 370, 54, { align: 'center', weight: 500, max: 860, fill: '#efe6cc' });
 }
 
-const gates = new Map<number, THREE.Texture>();
-/** Number plate on a start gate. The same twelve serve every track. */
-export function gateTexture(n: number) {
-  let t = gates.get(n);
-  if (!t) gates.set(n, (t = canvasTex(128, 48, (c) => {
+/** The number plates of the start gate, 1 to 12, on one picture. */
+export const GATES = { across: 4, down: 3, w: 128, h: 48 };
+let gates: THREE.Texture | null = null;
+/** The same twelve plates serve every track. */
+export function gateTexture() {
+  const { across, down, w, h } = GATES;
+  return (gates ??= canvasTex(w * across, h * down, (c) => {
     c.fillStyle = '#ffc61a';
-    c.fillRect(0, 0, 128, 48);
-    text(c, String(n), 64, 26, 42, { align: 'center', fill: '#1b2430' });
-  })));
-  return t;
+    c.fillRect(0, 0, w * across, h * down);
+    for (let i = 0; i < across * down; i++) text(c, String(i + 1), (i % across) * w + 64, Math.floor(i / across) * h + 26, 42, { align: 'center', fill: '#1b2430' });
+  }));
 }
