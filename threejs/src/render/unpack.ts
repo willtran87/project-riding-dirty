@@ -7,14 +7,24 @@ export function unfilter(glb: Uint8Array): Uint8Array {
   const out = glb.slice();
   for (const v of json.bufferViews) {
     if (!v.extras?.f) continue;
-    const [w, size] = v.extras.f, count = v.byteLength / (w * size), a = start + v.byteOffset, stride = w * size;
+    const [w, size] = v.extras.f, n = v.byteLength / size, count = n / w, a = start + v.byteOffset;
+    // the packer lines every column up, so numbers can be written whole
+    const to = size === 1 ? out.subarray(a, a + n) : size === 2 ? new Uint16Array(out.buffer, a, n) : new Uint32Array(out.buffer, a, n);
     for (let c = 0; c < w; c++) {
-      const src = a + c * size * count;
-      for (let k = 0, o = a + c * size, last = 0; k < count; k++, o += stride) {
-        let z = 0;
-        for (let p = 0; p < size; p++) z |= glb[src + p * count + k] << (8 * p);
-        last = (last + ((z >>> 1) ^ -(z & 1))) | 0;
-        for (let p = 0; p < size; p++) out[o + p] = last >>> (8 * p);
+      // one byte plane after another
+      let b0 = a + c * size * count, last = 0;
+      const b1 = b0 + count, b2 = b1 + count, b3 = b2 + count, end = b1;
+      if (size === 1) for (let o = c; b0 < end; o += w) {
+        const z = glb[b0++];
+        to[o] = last = last + ((z >>> 1) ^ -(z & 1));
+      }
+      else if (size === 2) for (let o = c, k = 0; k < count; k++, o += w) {
+        const z = glb[b0 + k] | (glb[b1 + k] << 8);
+        to[o] = last = last + ((z >>> 1) ^ -(z & 1));
+      }
+      else for (let o = c, k = 0; k < count; k++, o += w) {
+        const z = glb[b0 + k] | (glb[b1 + k] << 8) | (glb[b2 + k] << 16) | (glb[b3 + k] << 24);
+        to[o] = last = (last + ((z >>> 1) ^ -(z & 1))) | 0;
       }
     }
   }

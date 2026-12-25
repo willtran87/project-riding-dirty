@@ -19,6 +19,9 @@ export function patchChunks() {
   #endif
   gl_FragColor.rgb = mix(gl_FragColor.rgb, fogTint, fogFactor);
 #endif`;
+  // a floodlight that is out, or pointing elsewhere, adds nothing: do not work out how the surface would reflect it
+  const [before, spots] = C.lights_fragment_begin.split('SpotLight spotLight;');
+  if (spots) C.lights_fragment_begin = `${before}SpotLight spotLight;${spots.replace('RE_Direct( directLight,', 'if ( directLight.visible ) RE_Direct( directLight,')}`;
 }
 
 /** Values every animated shader reads. One object, updated once per frame. */

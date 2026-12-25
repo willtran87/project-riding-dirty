@@ -181,10 +181,29 @@ export class Sky {
     this.sun.position.copy(this.sunDir).multiplyScalar(500);
   }
 
-  /** Build the reflection filters on an empty scene. The driver makes us wait for them, so do it while other loading is under way. */
-  prime() {
+  /**
+   * The filters that turn a sky into reflections. three makes them the first time it needs them, and has the page wait while
+   * they compile. Going through the motions without drawing brings them out early, so they can compile in the background.
+   * Shaders can be built against the reflections from here on, but there is nothing in them before `prime` or `apply`.
+   */
+  filters(): THREE.Material[] {
+    const pm = this.pm as unknown as { _renderer: THREE.WebGLRenderer }, real = pm._renderer, found = new Set<THREE.Material>(), dry = Object.create(real) as THREE.WebGLRenderer;
+    dry.setRenderTarget = dry.clear = () => undefined;
+    dry.render = (o) => o.traverse((m) => (m as THREE.Mesh).material && found.add((m as THREE.Mesh).material as THREE.Material));
+    pm._renderer = dry;
     this.env ??= this.pm.fromScene(new THREE.Scene(), 0.015);
+    pm._renderer = real;
     this.scene.environment = this.env.texture;
+    return [...found];
+  }
+  /** Use the filters once, on an empty sky. */
+  prime() {
+    this.use(this.pm.fromScene(new THREE.Scene(), 0.015));
+  }
+  private use(next: THREE.WebGLRenderTarget) {
+    this.scene.environment = next.texture;
+    this.env?.dispose();
+    this.env = next;
   }
 
   rebuildEnv() {
@@ -193,9 +212,7 @@ export class Sky {
     const next = this.pm.fromScene(this.envScene, 0.015, 0.1, 50);
     this.scene.add(this.mesh);
     this.mat.uniforms.uDisc.value = 1;
-    this.scene.environment = next.texture;
-    this.env?.dispose();
-    this.env = next;
+    this.use(next);
   }
 
   update(time: number, cam: THREE.PerspectiveCamera) {

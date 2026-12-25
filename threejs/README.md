@@ -80,10 +80,11 @@ Custom race on the menu sets the track, kind, direction, laps, rivals and weathe
 | `blender` | Python scripts that model everything in `public/models` and paint the shared surface textures. Blender exports to `blender/out` (not in git) and `tools/pack_models.mjs` shrinks that into the files the game downloads. |
 | `tools` | Development helpers |
 
-Handy while tuning (`npm run dev` must be running for the first four):
+Handy while tuning (`npm run dev` must be running for the first five):
 
 - `node tools/play.mjs ride:MESA_MAIN wait:8 shot:look` plays an event on autopilot and saves a picture to `.shots/`.
 - `node tools/look.mjs MESA_HEAT test van fan_a grandstand` photographs models where they stand in the game.
+- `node tools/profile.mjs pine storm-medium` counts what each scene costs to draw: draws, triangles, shadows, shaders, uploads. Add `--json file` to compare two versions.
 - `node tools/pictures.mjs` retakes the pictures in the main README. Add names to take only some, such as `kick pine`.
 - `node tools/gpucost.mjs PINE_RIDGE HIGH 1920x1080` shows what each part of a frame costs.
 - `tools/raceall.ts` runs every event headless. `tools/keysim.ts` rides like a person on a keyboard, for checking difficulty. Bundle either with `npx esbuild tools/keysim.ts --bundle --platform=node --format=esm --outfile=.shots/keysim.mjs`, then run it with `node`.
