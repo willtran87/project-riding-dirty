@@ -24,6 +24,9 @@ artifacts/*
 .codex_tmp/
 output/
 web/game/*.import
+web/game/*.wasm
+web/game/*.pck
+web/game/index.*
 
 # OS/editor noise
 .DS_Store
