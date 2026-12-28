@@ -4,7 +4,6 @@ The jersey and trousers are draped by a small cloth solver in the riding pose (r
 T-pose, so the skeleton opens them out into exactly those folds. Helmet, boots and gloves are sculpted in rider_gear.py.
 While working on one part, reuse the others as they were last built: `-- --keep jersey pants helmet peak boots gloves`."""
 import os
-import pickle
 import subprocess
 import sys
 import time
@@ -121,8 +120,8 @@ def pattern(name, q, mid):
 
 def dress(kind, hi, lo):
     """Lighter meshes of a draped garment, cut along its seams and laid out for printing."""
-    z = np.load(os.path.join(OUT, f"cloth_{kind}.npz"))
-    P, T, X = z["p"].astype(float), z["t"].astype(np.int64), z["r"].astype(float)
+    with np.load(os.path.join(OUT, f"cloth_{kind}.npz"), allow_pickle=False) as z:
+        P, T, X = z["p"].astype(float), z["t"].astype(np.int64), z["r"].astype(float)
     a, b, c = P[T[:, 0]] - P.mean(0), P[T[:, 1]] - P.mean(0), P[T[:, 2]] - P.mean(0)
     if np.einsum("ij,ij->i", a, np.cross(b, c)).sum() < 0:
         T = T[:, ::-1]
@@ -224,8 +223,7 @@ for kind, r in runs:
 say("parts ready")
 sculpted = []
 for kind in gear.KIND:
-    with open(os.path.join(OUT, f"gear_{kind}.pickle"), "rb") as f:
-        sculpted += pickle.load(f)
+    sculpted += gear.load_gear(os.path.join(OUT, f"gear_{kind}.npz"))
 soft += [dress("jersey", 5200, 950), dress("pants", 3900, 750)]
 
 # ------------------------------------------------------------------------ assembly

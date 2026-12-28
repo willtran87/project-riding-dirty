@@ -374,7 +374,7 @@ func _load_best_run() -> void:
 	var file := FileAccess.open(save_path, FileAccess.READ)
 	if file == null:
 		return
-	var payload: Variant = file.get_var(true)
+	var payload: Variant = file.get_var(false)
 	file.close()
 	if payload is not Dictionary:
 		return

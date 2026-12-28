@@ -1,8 +1,8 @@
 """Helmet, goggles, peak, boots and gloves, sculpted as distance fields.
 
 Every function returns a list of pieces: dict(slot, bone, p, t, n) per level of detail, in rest-pose metres."""
+import json
 import os
-import pickle
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -308,6 +308,43 @@ def gloves():
 
 KIND = {"helmet": helmet, "peak": peak, "boots": lambda: (b := boots()) + mirrored(b), "gloves": lambda: (h := gloves()) + mirrored(h)}
 
+
+def save_gear(path, pieces):
+    """Persist sculpted gear pieces safely as NumPy arrays + UTF-8 JSON metadata (no pickle)."""
+    meta = []
+    arrays = {}
+    for i, e in enumerate(pieces):
+        entry = {k: v for k, v in e.items() if k != "lods"}
+        lod_flags = []
+        for level, lod in enumerate(e["lods"]):
+            if lod is None:
+                lod_flags.append(False)
+            else:
+                lod_flags.append(True)
+                p, t, n = lod
+                arrays[f"p_{i}_{level}"] = np.asarray(p)
+                arrays[f"t_{i}_{level}"] = np.asarray(t)
+                arrays[f"n_{i}_{level}"] = np.asarray(n)
+        entry["lods"] = lod_flags
+        meta.append(entry)
+    arrays["meta"] = np.frombuffer(json.dumps(meta).encode("utf-8"), dtype=np.uint8)
+    np.savez(path, **arrays)
+
+
+def load_gear(path):
+    """Load sculpted gear pieces from a safe .npz archive without enabling pickle."""
+    with np.load(path, allow_pickle=False) as z:
+        meta = json.loads(z["meta"].tobytes().decode("utf-8"))
+        pieces = []
+        for i, entry in enumerate(meta):
+            piece = {k: v for k, v in entry.items() if k != "lods"}
+            piece["lods"] = [
+                (z[f"p_{i}_{level}"], z[f"t_{i}_{level}"], z[f"n_{i}_{level}"]) if has_lod else None
+                for level, has_lod in enumerate(entry["lods"])
+            ]
+            pieces.append(piece)
+        return pieces
+
+
 if __name__ == "__main__":  # run by rider.py, one process per kind
-    with open(os.path.join(HERE, "out", f"gear_{sys.argv[-1]}.pickle"), "wb") as f:
-        pickle.dump(KIND[sys.argv[-1]](), f)
+    save_gear(os.path.join(HERE, "out", f"gear_{sys.argv[-1]}.npz"), KIND[sys.argv[-1]]())
