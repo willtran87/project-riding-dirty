@@ -33,6 +33,7 @@ web/game/index.*
 Thumbs.db
 .vscode/
 .idea/
+.claude/
 
 # Python delivery-test caches
 __pycache__/
